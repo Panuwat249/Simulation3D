@@ -77,11 +77,81 @@ export function stationKey(gaps, anchor, long) {
 /** Make sure a (possibly generated) piece type exists. Returns false if the name is unknown. */
 export function ensureType(type) {
   if (DEFS[type]) return true;
+  const f = /^fx_(-?\d+)_(-?\d+)_(-?\d+)_(-?\d+)$/.exec(type || '');
+  if (f) { DEFS[type] = finalizeDef(makeFlexDef(+f[1] / 1e4, +f[2] / 1e4, +f[3] / 1e4, +f[4] / 1e4)); return true; }
   const m = /^st_([12]{0,5})_a(\d)(_l)?$/.exec(type || '');
   if (!m || +m[2] > m[1].length) return false;
   DEFS[type] = finalizeDef(makeStationDef(m[1], +m[2], !!m[3]));
   return true;
 }
+// =========================================================
+// Flexible track ("ทางเชื่อม"): a smooth cubic curve from one open end to another, made by the
+// join tool. The shape lives in the type name (end point and heading in the start frame, height
+// change), so it saves, loads, undoes and moves like any other piece without extra data.
+// =========================================================
+const BEZ_N = 96;
+function bezPt(c, t) {
+  const u = 1 - t, a = u * u * u, b = 3 * u * u * t, d = 3 * u * t * t, e = t * t * t;
+  return [b * c[0] + d * c[2] + e * c[4], b * c[1] + d * c[3] + e * c[5]];
+}
+function bezD(c, t) {
+  const u = 1 - t;
+  return [3 * u * u * c[0] + 6 * u * t * (c[2] - c[0]) + 3 * t * t * (c[4] - c[2]),
+          3 * u * u * c[1] + 6 * u * t * (c[3] - c[1]) + 3 * t * t * (c[5] - c[3])];
+}
+function bezAt(g, s) {
+  // arc length -> curve parameter through the lookup table
+  const lut = g.lut;
+  let lo = 0, hi = BEZ_N;
+  while (hi - lo > 1) { const m = (lo + hi) >> 1; if (lut[m] < s) lo = m; else hi = m; }
+  const span = lut[hi] - lut[lo] || 1;
+  const t = Math.min(1, Math.max(0, (lo + (s - lut[lo]) / span) / BEZ_N));
+  const [x, z] = bezPt(g.c, t), [dx, dz] = bezD(g.c, t);
+  return { x, z, h: Math.atan2(dz, dx) };
+}
+/** Flex piece from (0,0) heading 0 to (X,Z) arriving with travel heading H, rising dy. */
+function makeFlexDef(X, Z, dy, H) {
+  const dist = Math.hypot(X, Z), k = dist * 0.4;
+  const c = [k, 0, X - k * Math.cos(H), Z - k * Math.sin(H), X, Z];
+  const lut = [0];
+  let [px, pz] = [0, 0];
+  for (let i = 1; i <= BEZ_N; i++) {
+    const [x, z] = bezPt(c, i / BEZ_N);
+    lut.push(lut[i - 1] + Math.hypot(x - px, z - pz)); px = x; pz = z;
+  }
+  const L = lut[BEZ_N];
+  return { label: 'ทางเชื่อม', flex: true, paths: [{ g: { kind: 'bez', c, lut, L, dy }, from: 0, to: 1 }] };
+}
+const q4 = (v) => Math.round(v * 1e4);
+/** Type for a flexible track from open end `a` to open end `b` (both world, outward headings). */
+export function flexBetween(a, b) {
+  const rot = a.h, c = Math.cos(rot), s = Math.sin(rot);
+  const dx = b.x - a.x, dz = b.z - a.z;
+  const X = dx * c + dz * s, Z = -dx * s + dz * c;
+  const H = angNorm(b.h + Math.PI - rot);
+  const key = 'fx_' + [X, Z, b.y - a.y, H].map(q4).join('_');
+  ensureType(key);
+  return key;
+}
+/** Problems with a flex shape: null when it is fine, otherwise a message for the user. */
+export function flexProblem(type) {
+  const g = DEFS[type].paths[0].g;
+  const [X, Z] = [g.c[4], g.c[5]];
+  if (Math.hypot(X, Z) < 1.2) return 'ปลายรางสองจุดใกล้กันเกินไป';
+  if (X < 0.5) return 'ปลายรางจุดที่สองอยู่ด้านหลัง ลองเลือกปลายอีกด้าน';
+  if (Math.abs(g.dy) / g.L > 0.2) return 'ชันเกินไป ระยะสั้นแต่ความสูงต่างกันมาก';
+  // tightest curve along the track (heading change per length)
+  let minR = Infinity, prev = sampleLocal(g, 0);
+  for (let i = 1; i <= 48; i++) {
+    const cur = sampleLocal(g, g.L * i / 48);
+    const dh = Math.abs(angNorm(cur.h - prev.h));
+    if (dh > 1e-6) minR = Math.min(minR, (g.L / 48) / dh);
+    prev = cur;
+  }
+  if (minR < 3.5) return 'โค้งแคบเกินไป ลองเลือกปลายที่อยู่ไกลขึ้นหรือหันเข้าหากัน';
+  return null;
+}
+
 export function stationTracks(type) { return DEFS[type]?.isStation ? DEFS[type].paths.length : 0; }
 export function stationIsLong(type) { return !!DEFS[type]?.long; }
 
@@ -98,6 +168,7 @@ export function sampleLocal(g, s) {
   const y = g.dy * smooth(u);
   const slope = g.L ? g.dy * smoothD(u) / g.L : 0;
   if (g.kind === 'line') return { x: s, z: g.oz || 0, y, h: 0, slope };
+  if (g.kind === 'bez') return { ...bezAt(g, s), y, slope };
   const t = s / g.R;
   return { x: g.R * Math.sin(t), z: g.side * g.R * (1 - Math.cos(t)), y, h: g.side * t, slope };
 }
@@ -348,7 +419,7 @@ export function findPath(start, goalPid, startRemaining, goalPi = null) {
 export function serializePieces() {
   return [...layout.pieces.values()].map(p => ({
     id: p.id, type: p.type, x: +p.x.toFixed(5), z: +p.z.toFixed(5), y: +p.y.toFixed(5), rot: +p.rot.toFixed(6),
-    state: p.state || 0, name: p.name || '', cross: p.cross, paxRate: p.paxRate,
+    state: p.state || 0, name: p.name || '', cross: p.cross, paxRate: p.paxRate, crossSigns: p.crossSigns,
   }));
 }
 export function loadPieces(list) {
@@ -356,7 +427,7 @@ export function loadPieces(list) {
   layout.nextId = 1;
   for (const d of list) {
     if (!ensureType(d.type)) continue;
-    const p = makePiece(d.type, d.x, d.z, d.y, d.rot, { id: d.id, state: d.state || 0, name: d.name || '', cross: d.cross, paxRate: d.paxRate });
+    const p = makePiece(d.type, d.x, d.z, d.y, d.rot, { id: d.id, state: d.state || 0, name: d.name || '', cross: d.cross, paxRate: d.paxRate, crossSigns: d.crossSigns });
     layout.pieces.set(p.id, p);
   }
   relink();

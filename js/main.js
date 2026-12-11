@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import {
   layout, DEFS, PALETTE_ORDER, LEVEL_H, S, makePiece, addPiece, removePiece, relink, openEnds, stations,
   placementForAttach, sampleLocal, toWorld, segLen, serializePieces, loadPieces, angNorm, stationInfo, computeConns,
-  stationKey, stationTracks, stationIsLong, MAX_TRACKS,
+  stationKey, stationTracks, stationIsLong, MAX_TRACKS, flexBetween, flexProblem,
 } from './track.js';
 import {
   sim, createTrain, removeTrain, startTrain, stopTrain, reverseTrain, stepSim, trainStatus, sanitizeTrains,
@@ -127,6 +127,7 @@ function buildPalette() {
 $('#pieceGrid').addEventListener('click', (e) => {
   const b = e.target.closest('.piece'); if (!b) return;
   ui.pieceType = b.dataset.type; ui.attachK = 0;
+  setJoin(false);
   $$('.piece').forEach(x => x.setAttribute('aria-checked', x === b));
   if (ui.tool !== 'build') setTool('build');
   // fold the palette out of the way once a piece is picked (after this click has finished bubbling)
@@ -142,6 +143,7 @@ function setLevel(l) { ui.level = Math.max(0, Math.min(4, l)); $('#lvlOut').text
 // ---------------------------------------------------------
 function setTool(t) {
   cancelMove();
+  if (t !== 'build') setJoin(false, true);
   ui.tool = t;
   app.dataset.tool = t;
   $$('.tool').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t));
@@ -163,7 +165,10 @@ function renderHint() {
     erase: '<b>คลิก</b> ชิ้นรางหรือรถไฟที่ต้องการลบ <b>Ctrl+Z</b> ย้อนกลับ',
     camera: 'จัดมุมกล้อง แล้ว <b>เพิ่มช็อต</b> หลายช็อต กด <b>เล่นกล้อง</b> หรือ <b>อัดตามช็อต</b> เพื่อทำวิดีโอ',
   }[ui.tool];
-  $('#hint').innerHTML = ui.move
+  $('#hint').innerHTML = ui.join && ui.tool === 'build'
+    ? (ui.join.a ? (ui.join.problem ? '<b>เชื่อมไม่ได้:</b> ' + esc(ui.join.problem) : '<b>ชี้ปลายรางจุดที่สอง</b> ดูทางเชื่อมตัวอย่าง แล้วคลิก') + ' <b>Esc</b> เลือกจุดแรกใหม่'
+                 : '<b>เชื่อมปลายราง:</b> คลิกปลายรางสีเหลือง <b>จุดแรก</b> <b>Esc</b> ออก')
+    : ui.move
     ? '<b>กำลังย้าย</b> ชี้ที่ปลายรางเพื่อต่อ หรือ <b>คลิกพื้น</b> เพื่อวาง <b>R</b> หมุน <b>F</b> สลับปลาย <b>[ ]</b> ระดับ <b>Esc</b> ยกเลิก'
     : ui.moveTrain != null ? '<b>คลิกบนราง</b> ที่ต้องการย้ายขบวนไป <b>Esc</b> ยกเลิก'
     : h;
@@ -226,6 +231,7 @@ function usableConns(type) { const d = DEFS[type]; return d.conns.map((_, i) => 
 
 function refreshGhost() {
   if ((ui.tool !== 'build' && !ui.move) || !lastPointer) { setGhost(null); ui.ghost = null; return; }
+  if (ui.join && !ui.move) { joinPreview(); return; }
   setPointer(lastPointer.x, lastPointer.y);
   const ends = openEnds();
   const dragging = !!ui.move?.off;
@@ -264,6 +270,62 @@ function refreshGhost() {
   ui.ghostBad = Math.min(...ys) < -0.01 || Math.max(...ys) > 4 * LEVEL_H + 0.01;
   ui.ghost = g; ui.ghostEnd = end;
   setGhost(g, ui.ghostBad);
+}
+
+// ---------------------------------------------------------
+// join tool: click two open ends, a smooth flexible track is made between them
+// ---------------------------------------------------------
+function setJoin(on, quiet = false) {
+  ui.join = on ? { a: null } : null;
+  $('#btnJoin').setAttribute('aria-pressed', !!on);
+  if (on) {
+    ui.sticky = null;
+    if (ui.tool !== 'build') setTool('build');
+    if (!quiet) toast('คลิกปลายรางสีเหลืองจุดแรก แล้วคลิกจุดที่สอง');
+  }
+  setGhost(null); ui.ghost = null;
+  renderHint();
+}
+$('#btnJoin').onclick = () => { setJoin(!ui.join); if (ui.join) setTimeout(() => setCollapsed($('#palette'), true), 0); };
+
+function joinTarget() {
+  const a = ui.join.a;
+  const ends = openEnds().filter(e => !a || !(e.pid === a.pid && e.c === a.c));
+  return nearestEnd(ends, lastPointer.x, lastPointer.y);
+}
+function joinPreview() {
+  setPointer(lastPointer.x, lastPointer.y);
+  const e = joinTarget();
+  const was = ui.join.problem;
+  ui.join.problem = null;
+  if (!ui.join.a || !e) { setGhost(null); ui.ghost = null; if (was) renderHint(); return; }
+  const type = flexBetween(ui.join.a, e);
+  const g = { type, ...placementForAttach(type, 0, ui.join.a), id: -1, name: '' };
+  ui.join.problem = flexProblem(type);
+  if (was !== ui.join.problem) renderHint();
+  ui.ghost = g; ui.ghostBad = !!ui.join.problem;
+  setGhost(g, ui.ghostBad);
+}
+function joinClick() {
+  setPointer(lastPointer.x, lastPointer.y);
+  const e = joinTarget();
+  if (!ui.join.a) {
+    if (!e) { toast('คลิกที่ปลายรางสีเหลือง'); return; }
+    ui.join.a = { ...e };
+    renderHint();
+    toast('เลือกจุดแรกแล้ว คลิกปลายรางจุดที่สอง');
+    return;
+  }
+  if (!e) { toast('คลิกที่ปลายรางสีเหลืองจุดที่สอง'); return; }
+  joinPreview();
+  if (ui.join.problem) { toast(ui.join.problem, true); return; }
+  const g = ui.ghost;
+  pushUndo();
+  addPiece(makePiece(g.type, g.x, g.z, g.y, g.rot));
+  ui.join.a = null;
+  setGhost(null); ui.ghost = null;
+  changed(); renderHint();
+  toast('เชื่อมรางแล้ว');
 }
 
 // ---------------------------------------------------------
@@ -552,6 +614,7 @@ view.addEventListener('pointerup', (e) => {
     if (pid == null) { toast('คลิกบนรางเพื่อวางขบวน หรือกด Esc เพื่อยกเลิก'); return; }
     finishMoveTrain(pid); return;
   }
+  if (ui.tool === 'build' && ui.join) { joinClick(); return; }
   if (ui.tool === 'build') { refreshGhost(); placeGhost(); return; }
   if (ui.tool === 'select' || ui.tool === 'camera') {
     const tid = pickTrain();
@@ -642,6 +705,8 @@ function openCtxMenu(cx, cy) {
       const bridge = p.cross === 'bridge';
       items.push({ icon: ICON.swap, label: bridge ? 'เปลี่ยนเป็นทางลอดใต้ราง' : 'เปลี่ยนเป็นสะพานลอย', run: () => inspAct('cross', bridge ? 'under' : 'bridge') });
       items.push({ icon: ICON.eye, label: bridge ? 'ไปดูสะพานลอย' : 'มุดลงไปดูทางลอด', run: () => viewCrossing(p) });
+      const on = p.crossSigns !== false;
+      items.push({ icon: ICON.info, label: (on ? 'ซ่อน' : 'แสดง') + 'ป้ายข้อความ' + (bridge ? 'สะพานลอย' : 'ทางลอด'), run: () => inspAct('signs', on ? '0' : '1') });
     }
     if (insp.querySelector('[data-act="extend"]')) items.push({ icon: ICON.link, label: 'ต่อรางจากชิ้นนี้', run: () => inspAct('extend') });
     items.push({ icon: ICON.move, label: 'ย้ายตำแหน่ง (M)', run: () => startMove(pid) });
@@ -767,6 +832,7 @@ document.addEventListener('keydown', (e) => {
     if (cam.playing) { stopPath(); return; }
     if (cancelMove()) { toast('ยกเลิกการย้าย'); return; }
     closeMenus();
+    if (ui.join) { if (ui.join.a) { ui.join.a = null; setGhost(null); ui.ghost = null; renderHint(); } else setJoin(false); return; }
     if (ui.sticky) { ui.sticky = null; renderHint(); refreshGhost(); return; }
     if (ui.sel) { select(null); return; }
   }
@@ -784,6 +850,7 @@ document.addEventListener('keydown', (e) => {
   else if (k === 'f' && (ui.tool === 'build' || ui.move)) { ui.attachK++; refreshGhost(); }
   else if (k === 'enter' && (ui.tool === 'build' || ui.move)) { refreshGhost(); placeGhost(); }
   else if ((k === 'delete' || k === 'backspace') && ui.sel) { deleteSelection(); }
+  else if (k === 'j') setJoin(!ui.join);
   else if (k === 'x') toggleXray();
   else if (k === 't') topView();
   else if (k === 'u') viewCrossing(null);
@@ -1016,6 +1083,11 @@ function renderPieceInspector(p) {
         <button role="radio" aria-checked="${p.cross !== 'bridge'}" data-act="cross" data-v="under">ทางลอดใต้ราง</button>
         <button role="radio" aria-checked="${p.cross === 'bridge'}" data-act="cross" data-v="bridge">สะพานลอย</button>
       </div>
+      <div class="stepper-row"><span class="field-label">ป้ายข้อความ${p.cross === 'bridge' ? 'สะพานลอย' : 'ทางลอด'}</span>
+        <div class="segmented" role="radiogroup" aria-label="ป้ายข้อความทางข้าม">
+          <button role="radio" aria-checked="${p.crossSigns !== false}" data-act="signs" data-v="1">เปิด</button>
+          <button role="radio" aria-checked="${p.crossSigns === false}" data-act="signs" data-v="0">ปิด</button>
+        </div></div>
       <button class="btn" data-act="viewCross">${ICON.eye}${p.cross === 'bridge' ? 'ไปดูสะพานลอย' : 'มุดลงไปดูทางลอดใต้ดิน'}</button>
       <p class="muted">กด <kbd>U</kbd> ไปดูทางลอดที่ใกล้ที่สุด <kbd>Q</kbd> <kbd>E</kbd> เลื่อนกล้องลงและขึ้น <kbd>X</kbd> เปิดปิดมองทะลุพื้น</p></div>` : ''}
     ${def.isSwitch ? `<div class="section"><h3>ทิศทางประแจ</h3>
@@ -1138,6 +1210,7 @@ insp.addEventListener('click', (e) => {
     case 'delete': return deleteSelection();
     case 'sw': p.state = +b.dataset.v; layout.version++; changed(); return;
     case 'viewCross': return viewCrossing(p);
+    case 'signs': pushUndo(); p.crossSigns = b.dataset.v === '1'; layout.version++; changed(); renderInspector(); return;
     case 'cross': p.cross = b.dataset.v; for (const q of people.list) if (q.pid === p.id) q.pid = -1; layout.version++; changed(); return;
     case 'move': startMove(p.id); return;
     case 'trk': editTracks(p, b.dataset.v[0] === 'L' ? -1 : 1, b.dataset.v[1] === '+' ? 1 : -1); return;
