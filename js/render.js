@@ -435,7 +435,7 @@ function addStation(g, piece, gm) {
   if (gm) return;
 
   // crossing between platforms
-  if (info.cross !== 'none') buildCrossing(sg, info, box, M);
+  if (info.cross !== 'none') buildCrossing(sg, info, box, M, piece);
 
   if (info.elevated) {
     // stairs from the ground up to the end of the entrance platform + ticket kiosk
@@ -452,9 +452,26 @@ function addStation(g, piece, gm) {
   } else {
     // station building behind the entrance platform, its door opens onto the platform; with only
     // island platforms it stands beside the tracks and the way in is down to the crossing
-    const A = info.entry >= 0 ? plats[info.entry] : { side: -1, zBack: info.bz + 0.95 };
-    const s = A.side;
-    const bz = info.entry >= 0 ? A.zBack + s * 0.95 : info.bz, bx = info.doorX;
+    if (info.entry < 0) {
+      // beside track 1 over the end of the crossing: for an underpass the stairs down are inside the
+      // building, for a footbridge the building stands next to the foot of the stairs up
+      const bx = info.cross === 'bridge' ? info.xu + 4.1 : info.xu + 1.1, bz = info.bz;
+      box(3.8, 1.7, 1.9, M.wall, bx, 0.85, bz, 0.1);
+      box(4.2, 0.12, 2.3, M.roof, bx, 1.76, bz, 0.05);
+      box(3.0, 0.5, 0.02, M.window, bx, 1.05, bz - 0.96);           // street side windows
+      box(3.0, 0.32, 0.02, M.window, bx, 1.3, bz + 0.96);            // track side
+      if (info.cross === 'bridge') box(0.04, 0.82, 0.8, M.dark, bx - 1.91, 0.41, bz);   // door to the stairs
+      else {
+        box(0.8, 0.82, 0.04, M.dark, bx + 1.0, 0.41, bz - 0.96);      // street door
+        box(1.2, 0.05, 1.4, M.plat, bx + 1.0, 0.025, bz - 1.55);      // forecourt
+      }
+      const nm = makeLabel(piece.name || 'สถานี', 0.62);
+      nm.position.set(bx, 2.25, bz);
+      sg.add(nm);
+      return;
+    }
+    const A = plats[info.entry], s = A.side;
+    const bz = A.zBack + s * 0.95, bx = info.doorX;
     box(3.8, 1.7, 1.9, M.wall, bx, 0.85, bz, 0.1);
     box(4.2, 0.12, 2.3, M.roof, bx, 1.76, bz, 0.05);
     box(3.0, 0.32, 0.02, M.window, bx, 1.3, bz - s * 0.96);        // clerestory facing platform
@@ -507,13 +524,17 @@ function stairs(sg, box, M, xa, xb, z, yA, yB, width, withRails = true) {
 
 const wellMask = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
 
-function buildCrossing(sg, info, box, M) {
+function buildCrossing(sg, info, box, M, piece) {
   const plats = info.plats;
   const A = plats[0], B = plats[plats.length - 1];
   const xu = info.xu, yX = info.yX, xc = xu - 0.2;
   // without an outer platform the crossing runs on to the station building beside track 1
   const z0 = info.elevated || info.entry >= 0 ? A.zStair - 0.45 : Math.min(A.zStair - 0.45, info.bz - 0.3), z1 = B.zStair + 0.45;
   const many = plats.length > 2;
+  const showSign = (P) => piece.crossSigns !== false && !(P.island && P.side < 0);  // one sign per island
+  const signZ = (P) => P.island ? P.zBack : P.zStair;
+  // only island platforms: a stair from the station building (ground) to the crossing
+  const entrance = !info.elevated && info.entry < 0;
   if (info.cross === 'under') {
     for (const P of plats) {
       // opening in the platform (cut out of the slab) with railings around it
@@ -526,10 +547,19 @@ function buildCrossing(sg, info, box, M) {
       // stair flight down to the passage (visible with x-ray)
       stairs(sg, box, M, xu + 2.1, xu + 0.15, P.zStair, PLAT_H, yX, 0.62, false);
       for (const side of [-1, 1]) box(2.1, PLAT_H - yX, 0.05, M.tunnel, xu + 1.1, (PLAT_H + yX) / 2, P.zStair + side * 0.36);
-      // sign: down arrow
-      const sgn = makeLabel(many ? 'ทางลอด ไปชานชาลาอื่น' : 'ทางลอด ชานชาลา ' + (P === A ? 2 : 1), 0.34);
-      sgn.position.set(xu + 1.1, PLAT_H + 0.85, P.zStair);
-      sg.add(sgn);
+      if (showSign(P)) {
+        const sgn = makeLabel(many ? 'ทางลอด ไปชานชาลาอื่น' : 'ทางลอด ชานชาลา ' + (P === A ? 2 : 1), 0.34);
+        sgn.position.set(xu + 1.1, PLAT_H + 0.85, signZ(P));
+        sg.add(sgn);
+      }
+    }
+    if (entrance) {
+      // stairs down inside the station building, the passage runs on under it
+      const z = info.bz;
+      stairs(sg, box, M, xu + 2.1, xu + 0.15, z, 0, yX, 0.62, false);
+      for (const side of [-1, 1]) box(2.1, -yX, 0.05, M.tunnel, xu + 1.1, yX / 2, z + side * 0.36);
+      box(0.06, -yX, 0.78, M.tunnel, xu + 2.16, yX / 2, z);
+      box(1.85, 0.06, 0.72, M.tunnelFloor, xu + 1.2, yX - 0.03, z);
     }
     // passage under all tracks
     const len = z1 - z0, zc = (z0 + z1) / 2;
@@ -537,7 +567,7 @@ function buildCrossing(sg, info, box, M) {
     box(1.1, 0.06, len, M.tunnel, xc, yX + 0.93, zc);
     box(0.06, 0.95, len, M.tunnel, xc - 0.55, yX + 0.47, zc);
     // stair side wall: solid between the stair openings
-    const opens = plats.map(P => P.zStair).sort((a, b) => a - b);
+    const opens = plats.map(P => P.zStair).concat(entrance ? [info.bz] : []).sort((a, b) => a - b);
     for (let i = 0; i < opens.length - 1; i++) {
       const za = opens[i] + 0.36, zb = opens[i + 1] - 0.36;
       if (zb - za > 0.01) box(0.06, 0.95, zb - za, M.tunnel, xc + 0.55, yX + 0.47, (za + zb) / 2);
@@ -547,6 +577,10 @@ function buildCrossing(sg, info, box, M) {
       box(1.16, 1.02, 0.06, M.tunnel, xc, yX + 0.47, ze + s * 0.03);
       const zi = (s < 0 ? opens[0] : opens[opens.length - 1]) + s * 0.36;
       box(0.06, 0.95, Math.abs(ze - zi) + 0.06, M.tunnel, xc + 0.55, yX + 0.47, (ze + zi) / 2);
+    }
+    if (entrance) {                                                                     // header over the building stair foot
+      const hh = Math.max(0.01, -(yX + 0.96));
+      box(0.05, hh, 0.72, M.tunnel, xu + 0.075, yX + 0.96 + hh / 2, info.bz);
     }
     for (const P of plats) {
       box(0.06, PLAT_H - yX, 0.78, M.tunnel, xu + 2.16, (PLAT_H + yX) / 2, P.zStair);      // far end under the top step
@@ -562,6 +596,10 @@ function buildCrossing(sg, info, box, M) {
     for (const P of plats) {
       stairs(sg, box, M, xu + 2.1, xu + 0.15, P.zStair, PLAT_H, yB, 0.62);
       for (const side of [-1, 1]) box(1.95, 0.5, 0.012, M.glass, xu + 1.12, (PLAT_H + yB) / 2 + 0.3, P.zStair + side * 0.33);
+    }
+    if (entrance) {
+      stairs(sg, box, M, xu + 2.1, xu + 0.15, info.bz, 0, yB, 0.62);
+      for (const side of [-1, 1]) box(1.95, 0.5, 0.012, M.glass, xu + 1.12, yB / 2 + 0.3, info.bz + side * 0.33);
     }
     const len = z1 - z0, zc = (z0 + z1) / 2;
     box(1.1, 0.14, len, M.concrete, xc, yB - 0.07, zc, 0.03);
@@ -579,9 +617,11 @@ function buildCrossing(sg, info, box, M) {
       const zm = (zT[i] + zT[i + 1]) / 2;
       box(0.22, yB, 0.22, M.concrete, xc, yB / 2, zm, 0.05);
     }
-    const sgn = makeLabel('สะพานข้ามชานชาลา', 0.36);
-    sgn.position.set(xc, yB + 1.35, zc);
-    sg.add(sgn);
+    if (piece.crossSigns !== false) {
+      const sgn = makeLabel('สะพานข้ามชานชาลา', 0.36);
+      sgn.position.set(xc, yB + 1.35, zc);
+      sg.add(sgn);
+    }
   }
 }
 

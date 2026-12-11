@@ -33,8 +33,10 @@ function entryPath(info) {
     return { spawn: { x: xb + 0.8, z: pA.zStair, y: -layoutY(info) }, pts: [{ x: xb, z: pA.zStair, y: -layoutY(info) }, { x: x0, z: pA.zStair, y: PLAT_H }] };
   }
   if (noEntryPlat(info)) {
-    // out of the station building, already at the crossing level (stairs inside the building)
-    return { spawn: { x: info.xu - 0.2 + rand(-0.2, 0.2), z: info.bz + 0.3, y: info.yX }, pts: [] };
+    // out of the station building beside track 1, along the stairs to the crossing level
+    const x = info.xu, z = info.bz + rand(-0.15, 0.15), y = info.yX;
+    const spawn = info.cross === 'bridge' ? { x: x + 2.3, z, y: 0 } : { x: x + 2.6, z, y: 0 };
+    return { spawn, pts: [{ x: x + 2.1, z, y: 0 }, { x: x + 0.15, z, y }, { x: x - 0.2, z, y }] };
   }
   // ground: door of the station building on the back edge of platform A
   return { spawn: { x: info.doorX + rand(-0.3, 0.3), z: pA.zBack - pA.side * 0.12, y: PLAT_H }, pts: [] };
@@ -127,7 +129,7 @@ function waitSpot(info, k) {
 function exitPath(info, k) {
   const pts = [];
   const e = entryPath(info);
-  if (noEntryPlat(info)) { pts.push(...fromCrossing(info, k).reverse(), e.spawn); return pts; }
+  if (noEntryPlat(info)) { pts.push(...fromCrossing(info, k).reverse(), ...e.pts.slice().reverse(), e.spawn); return pts; }
   const E = entryOf(info);
   if (k !== E) pts.push(...crossPath(info, k, E));
   if (info.elevated) { pts.push(...e.pts.slice().reverse(), e.spawn); }
