@@ -640,6 +640,7 @@ function makeLabel(text, size = 0.7) {
   tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 4;
   const sp = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: true, transparent: true }));
   sp.scale.set(w / 84 * size, size, 1);
+  sp.userData.text = text;
   return sp;
 }
 function roundRect(ctx, x, y, w, h, r) {
@@ -774,13 +775,16 @@ function xrayMaterial(m) {
 // ---------------------------------------------------------
 // ghost preview
 // ---------------------------------------------------------
+/** Preview of a piece (or a list of pieces) before it is placed. */
 export function setGhost(piece, bad) {
-  const key = piece ? [piece.type, piece.x.toFixed(3), piece.z.toFixed(3), piece.y.toFixed(3), piece.rot.toFixed(4), bad].join('|') : '';
+  const list = Array.isArray(piece) ? piece : piece ? [piece] : [];
+  const key = list.map(p => [p.type, p.x.toFixed(3), p.z.toFixed(3), p.y.toFixed(3), p.rot.toFixed(4)].join('|')).join('/') + (list.length ? '|' + bad : '');
   if (key === R.ghostKey) return;
   R.ghostKey = key;
   if (R.ghost) { R.scene.remove(R.ghost); disposeGroup(R.ghost); R.ghost = null; }
-  if (!piece) return;
-  R.ghost = buildPieceGroup(piece, { ghost: true, bad });
+  if (!list.length) return;
+  R.ghost = new THREE.Group();
+  for (const p of list) R.ghost.add(buildPieceGroup(p, { ghost: true, bad }));
   R.ghost.position.y = 0.02;
   R.scene.add(R.ghost);
 }

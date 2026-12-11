@@ -77,6 +77,8 @@ export function stationKey(gaps, anchor, long) {
 /** Make sure a (possibly generated) piece type exists. Returns false if the name is unknown. */
 export function ensureType(type) {
   if (DEFS[type]) return true;
+  const ln = /^ln_(\d+)$/.exec(type || '');
+  if (ln) { DEFS[type] = finalizeDef({ label: 'ทางตรง', paths: [{ g: line(+ln[1] / 1e4), from: 0, to: 1 }] }); return true; }
   const f = /^fx_(-?\d+)_(-?\d+)_(-?\d+)_(-?\d+)$/.exec(type || '');
   if (f) { DEFS[type] = finalizeDef(makeFlexDef(+f[1] / 1e4, +f[2] / 1e4, +f[3] / 1e4, +f[4] / 1e4)); return true; }
   const m = /^st_([12]{0,5})_a(\d)(_l)?$/.exec(type || '');
@@ -150,6 +152,21 @@ export function flexProblem(type) {
   }
   if (minR < 3.5) return 'โค้งแคบเกินไป ลองเลือกปลายที่อยู่ไกลขึ้นหรือหันเข้าหากัน';
   return null;
+}
+
+/** Plain straight piece of any length (used when a crossover cuts a line). */
+export function straightKey(len) {
+  for (const [t, l] of [['straight', S], ['short', S / 2], ['long', 2 * S]]) if (Math.abs(len - l) < 1e-3) return t;
+  const key = 'ln_' + q4(len);
+  ensureType(key);
+  return key;
+}
+/** A single flat straight track without dead ends (a crossover can be cut into it). */
+export function isPlainStraight(type) {
+  const d = DEFS[type];
+  if (!d || d.isStation || d.dead.length || d.paths.length !== 1) return false;
+  const g = d.paths[0].g;
+  return g.kind === 'line' && !g.dy && !g.oz;
 }
 
 export function stationTracks(type) { return DEFS[type]?.isStation ? DEFS[type].paths.length : 0; }

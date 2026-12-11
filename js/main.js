@@ -6,7 +6,7 @@ import * as THREE from 'three';
 import {
   layout, DEFS, PALETTE_ORDER, LEVEL_H, S, makePiece, addPiece, removePiece, relink, openEnds, stations,
   placementForAttach, sampleLocal, toWorld, segLen, serializePieces, loadPieces, angNorm, stationInfo, computeConns,
-  stationKey, stationTracks, stationIsLong, MAX_TRACKS, flexBetween, flexProblem,
+  stationKey, stationTracks, stationIsLong, MAX_TRACKS, flexBetween, flexProblem, straightKey, isPlainStraight, TRACK_SPACING,
 } from './track.js';
 import {
   sim, createTrain, removeTrain, startTrain, stopTrain, reverseTrain, stepSim, trainStatus, sanitizeTrains,
@@ -127,11 +127,9 @@ function buildPalette() {
 $('#pieceGrid').addEventListener('click', (e) => {
   const b = e.target.closest('.piece'); if (!b) return;
   ui.pieceType = b.dataset.type; ui.attachK = 0;
-  setJoin(false);
+  setJoin(false); setXover(false);
   $$('.piece').forEach(x => x.setAttribute('aria-checked', x === b));
   if (ui.tool !== 'build') setTool('build');
-  // fold the palette out of the way once a piece is picked (after this click has finished bubbling)
-  setTimeout(() => setCollapsed($('#palette'), true), 0);
   refreshGhost();
 });
 $('#lvlUp').onclick = () => setLevel(ui.level + 1);
@@ -143,7 +141,7 @@ function setLevel(l) { ui.level = Math.max(0, Math.min(4, l)); $('#lvlOut').text
 // ---------------------------------------------------------
 function setTool(t) {
   cancelMove();
-  if (t !== 'build') setJoin(false, true);
+  if (t !== 'build') { setJoin(false, true); setXover(false, true); }
   ui.tool = t;
   app.dataset.tool = t;
   $$('.tool').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t));
@@ -165,7 +163,9 @@ function renderHint() {
     erase: '<b>คลิก</b> ชิ้นรางหรือรถไฟที่ต้องการลบ <b>Ctrl+Z</b> ย้อนกลับ',
     camera: 'จัดมุมกล้อง แล้ว <b>เพิ่มช็อต</b> หลายช็อต กด <b>เล่นกล้อง</b> หรือ <b>อัดตามช็อต</b> เพื่อทำวิดีโอ',
   }[ui.tool];
-  $('#hint').innerHTML = ui.join && ui.tool === 'build'
+  $('#hint').innerHTML = ui.xo && ui.tool === 'build'
+    ? (ui.xo.problem ? '<b>วางไม่ได้:</b> ' + esc(ui.xo.problem) : '<b>ชี้บนรางคู่</b> ตรงไหนก็ได้แล้วคลิก') + ' <b>R</b> กลับทิศ <b>F</b> สลับฝั่ง <b>Esc</b> ออก'
+    : ui.join && ui.tool === 'build'
     ? (ui.join.a ? (ui.join.problem ? '<b>เชื่อมไม่ได้:</b> ' + esc(ui.join.problem) : '<b>ชี้ปลายรางจุดที่สอง</b> ดูทางเชื่อมตัวอย่าง แล้วคลิก') + ' <b>Esc</b> เลือกจุดแรกใหม่'
                  : '<b>เชื่อมปลายราง:</b> คลิกปลายรางสีเหลือง <b>จุดแรก</b> <b>Esc</b> ออก')
     : ui.move
@@ -232,6 +232,7 @@ function usableConns(type) { const d = DEFS[type]; return d.conns.map((_, i) => 
 function refreshGhost() {
   if ((ui.tool !== 'build' && !ui.move) || !lastPointer) { setGhost(null); ui.ghost = null; return; }
   if (ui.join && !ui.move) { joinPreview(); return; }
+  if (ui.xo && !ui.move) { xoPreview(); return; }
   setPointer(lastPointer.x, lastPointer.y);
   const ends = openEnds();
   const dragging = !!ui.move?.off;
@@ -276,6 +277,7 @@ function refreshGhost() {
 // join tool: click two open ends, a smooth flexible track is made between them
 // ---------------------------------------------------------
 function setJoin(on, quiet = false) {
+  if (on) setXover(false, true);
   ui.join = on ? { a: null } : null;
   $('#btnJoin').setAttribute('aria-pressed', !!on);
   if (on) {
@@ -286,7 +288,7 @@ function setJoin(on, quiet = false) {
   setGhost(null); ui.ghost = null;
   renderHint();
 }
-$('#btnJoin').onclick = () => { setJoin(!ui.join); if (ui.join) setTimeout(() => setCollapsed($('#palette'), true), 0); };
+$('#btnJoin').onclick = () => setJoin(!ui.join);
 
 function joinTarget() {
   const a = ui.join.a;
@@ -326,6 +328,111 @@ function joinClick() {
   setGhost(null); ui.ghost = null;
   changed(); renderHint();
   toast('เชื่อมรางแล้ว');
+}
+
+// ---------------------------------------------------------
+// crossover tool: a pair of switches between two parallel tracks, anywhere along them.
+// Track A gets a switch over [x0, x0 + S], the parallel track B one over the next S; the two
+// diverging arcs meet in the middle (2 x 0.913 = TRACK_SPACING). Straight pieces under the
+// switches are cut, the leftovers become straights of the exact remaining length.
+// ---------------------------------------------------------
+function setXover(on, quiet = false) {
+  if (on) setJoin(false, true);
+  ui.xo = on ? { dir: 1, side: 0, lastSide: 1 } : null;
+  $('#btnXover').setAttribute('aria-pressed', !!on);
+  if (on) {
+    ui.sticky = null;
+    if (ui.tool !== 'build') setTool('build');
+    if (!quiet) toast('ชี้บนรางคู่ตรงที่ต้องการแล้วคลิก');
+  }
+  setGhost(null); ui.ghost = null;
+  renderHint();
+}
+$('#btnXover').onclick = () => setXover(!ui.xo);
+
+/** Straight pieces on a line (lateral offset `lat` from the frame) with their [u0,u1] interval. */
+function piecesOnLine(F, lat) {
+  const out = [];
+  for (const q of layout.pieces.values()) {
+    if (!isPlainStraight(q.type) || Math.abs(q.y - F.y) > 0.01) continue;
+    const cd = Math.cos(q.rot - F.rot);
+    if (Math.abs(Math.sin(q.rot - F.rot)) > 0.01) continue;
+    const dx = q.x - F.x, dz = q.z - F.z;
+    if (Math.abs(-dx * F.s + dz * F.c - lat) > 0.03) continue;
+    const u = dx * F.c + dz * F.s, L = DEFS[q.type].paths[0].g.L;
+    out.push({ q, a: Math.min(u, u + cd * L), b: Math.max(u, u + cd * L), fwd: cd > 0 });
+  }
+  return out;
+}
+function covered(list, i0, i1) {
+  const ov = list.filter(r => r.a < i1 - 1e-3 && r.b > i0 + 1e-3).sort((x, y) => x.a - y.a);
+  let cur = i0;
+  for (const r of ov) { if (r.a > cur + 0.02) return null; cur = Math.max(cur, r.b); }
+  return cur >= i1 - 0.02 ? ov : null;
+}
+function xoPlan() {
+  setPointer(lastPointer.x, lastPointer.y);
+  const pid = pickPiece();
+  const A0 = pid != null ? layout.pieces.get(pid) : null;
+  if (!A0) return { err: null };
+  if (!isPlainStraight(A0.type)) return { err: 'วางได้บนทางตรงเท่านั้น (ไม่ใช่สถานี โค้ง หรือประแจ)' };
+  const F = { x: A0.x, z: A0.z, y: A0.y, rot: A0.rot, c: Math.cos(A0.rot), s: Math.sin(A0.rot) };
+  const pt = rayPlane(A0.y);
+  if (!pt) return { err: null };
+  const up = Math.round(((pt.x - F.x) * F.c + (pt.z - F.z) * F.s) * 4) / 4;
+  const pl = -(pt.x - F.x) * F.s + (pt.z - F.z) * F.c;        // which side of track A the pointer is
+  const dir = ui.xo.dir;
+  const x0 = up - dir * S;
+  const IA = [Math.min(x0, x0 + dir * S), Math.max(x0, x0 + dir * S)];
+  const IB = [Math.min(x0 + dir * S, x0 + 2 * dir * S), Math.max(x0 + dir * S, x0 + 2 * dir * S)];
+  const linesA = covered(piecesOnLine(F, 0), IA[0], IA[1]);
+  if (!linesA) return { err: 'ทางตรงตรงนี้สั้นเกินไป ต้องยาวต่อเนื่องอย่างน้อย ' + S.toFixed(1) + ' ม.' };
+  const sides = ui.xo.side ? [ui.xo.side] : (pl >= 0 ? [1, -1] : [-1, 1]);
+  let side = 0, linesB = null;
+  for (const sd of sides) { linesB = covered(piecesOnLine(F, sd * TRACK_SPACING), IB[0], IB[1]); if (linesB) { side = sd; break; } }
+  if (!linesB) return { err: 'ไม่พบรางขนานข้าง ๆ ที่ระยะรางคู่ (' + TRACK_SPACING.toFixed(2) + ' ม.) หรือรางนั้นสั้นเกินไป' };
+  ui.xo.lastSide = side;
+  const type = side * dir > 0 ? 'switch_r' : 'switch_l';
+  const rotA = angNorm(dir > 0 ? A0.rot : A0.rot + Math.PI);
+  const gA = { type, x: F.x + x0 * F.c, z: F.z + x0 * F.s, y: A0.y, rot: rotA, id: -1, state: 0 };
+  const endA = toWorld(gA, DEFS[type].conns[2]);
+  const gB = { type, ...placementForAttach(type, 2, endA), id: -1, state: 0 };
+  const cut = [...linesA.map(r => ({ ...r, lat: 0, I: IA })), ...linesB.map(r => ({ ...r, lat: side * TRACK_SPACING, I: IB }))];
+  if (sim.trains.some(t => t.segs.some(sg => cut.some(r => r.q.id === sg.pid)))) return { err: 'มีรถไฟอยู่บนรางช่วงนี้ ย้ายรถไฟออกก่อน', gA, gB };
+  return { gA, gB, cut, F };
+}
+function xoPreview() {
+  const was = ui.xo.problem;
+  const plan = xoPlan();
+  ui.xo.problem = plan.err || null;
+  if (was !== ui.xo.problem) renderHint();
+  if (plan.gA) { setGhost([plan.gA, plan.gB], !!plan.err); ui.ghost = plan.gA; }
+  else { setGhost(null); ui.ghost = null; }
+  return plan;
+}
+function xoClick() {
+  const plan = xoPreview();
+  if (plan.err) { toast(plan.err, true); return; }
+  if (!plan.gA) { toast('ชี้บนรางคู่ตรงที่ต้องการ แล้วคลิก'); return; }
+  pushUndo();
+  const { F } = plan;
+  for (const r of plan.cut) {
+    layout.pieces.delete(r.q.id);
+    // what is left of the cut straight on each side of the switch
+    for (const [lo, hi] of [[r.a, r.I[0]], [r.I[1], r.b]]) {
+      const len = hi - lo;
+      if (len < 0.05) continue;
+      const u = r.fwd ? lo : hi;
+      const x = F.x + u * F.c - r.lat * F.s, z = F.z + u * F.s + r.lat * F.c;
+      const q = makePiece(straightKey(len), x, z, r.q.y, r.q.rot);
+      layout.pieces.set(q.id, q);
+    }
+  }
+  for (const g of [plan.gA, plan.gB]) { const q = makePiece(g.type, g.x, g.z, g.y, g.rot); layout.pieces.set(q.id, q); }
+  relink();
+  setGhost(null); ui.ghost = null;
+  changed();
+  toast('วางประแจเชื่อมทางคู่แล้ว');
 }
 
 // ---------------------------------------------------------
@@ -615,6 +722,7 @@ view.addEventListener('pointerup', (e) => {
     finishMoveTrain(pid); return;
   }
   if (ui.tool === 'build' && ui.join) { joinClick(); return; }
+  if (ui.tool === 'build' && ui.xo) { xoClick(); return; }
   if (ui.tool === 'build') { refreshGhost(); placeGhost(); return; }
   if (ui.tool === 'select' || ui.tool === 'camera') {
     const tid = pickTrain();
@@ -832,6 +940,7 @@ document.addEventListener('keydown', (e) => {
     if (cam.playing) { stopPath(); return; }
     if (cancelMove()) { toast('ยกเลิกการย้าย'); return; }
     closeMenus();
+    if (ui.xo) { setXover(false); return; }
     if (ui.join) { if (ui.join.a) { ui.join.a = null; setGhost(null); ui.ghost = null; renderHint(); } else setJoin(false); return; }
     if (ui.sticky) { ui.sticky = null; renderHint(); refreshGhost(); return; }
     if (ui.sel) { select(null); return; }
@@ -846,11 +955,14 @@ document.addEventListener('keydown', (e) => {
   else if (k === '4') setTool('erase');
   else if (k === '5') setTool('camera');
   else if (k === 'm' && ui.sel && !ui.move) { if (ui.sel.pid != null) startMove(ui.sel.pid); else startMoveTrain(ui.sel.tid); }
-  else if (k === 'r' && (ui.tool === 'build' || ui.move)) { ui.rotFree = angNorm(ui.rotFree + (e.shiftKey ? -1 : 1) * Math.PI / 8); refreshGhost(); }
-  else if (k === 'f' && (ui.tool === 'build' || ui.move)) { ui.attachK++; refreshGhost(); }
+  else if (k === 'r' && !ui.xo && (ui.tool === 'build' || ui.move)) { ui.rotFree = angNorm(ui.rotFree + (e.shiftKey ? -1 : 1) * Math.PI / 8); refreshGhost(); }
+  else if (k === 'f' && !ui.xo && (ui.tool === 'build' || ui.move)) { ui.attachK++; refreshGhost(); }
   else if (k === 'enter' && (ui.tool === 'build' || ui.move)) { refreshGhost(); placeGhost(); }
   else if ((k === 'delete' || k === 'backspace') && ui.sel) { deleteSelection(); }
   else if (k === 'j') setJoin(!ui.join);
+  else if (k === 'c' && !e.ctrlKey && !e.metaKey) setXover(!ui.xo);
+  else if (ui.xo && k === 'r') { ui.xo.dir = -ui.xo.dir; refreshGhost(); }
+  else if (ui.xo && k === 'f') { ui.xo.side = -(ui.xo.lastSide || 1); refreshGhost(); }
   else if (k === 'x') toggleXray();
   else if (k === 't') topView();
   else if (k === 'u') viewCrossing(null);
