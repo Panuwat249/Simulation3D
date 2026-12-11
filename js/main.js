@@ -27,11 +27,11 @@ const app = $('#app');
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
 const ui = {
-  tool: 'build', pieceType: 'straight', level: 0, rotFree: 0, attachK: 0,
+  tool: 'select', pieceType: 'straight', level: 0, rotFree: 0, attachK: 0,
   sticky: null,             // open end to keep chaining from {pid, c}
   ghost: null, ghostBad: false, ghostEnd: null,
   sel: null,                // {pid} | {tid}
-  playing: true, timeScale: 1,
+  playing: false, timeScale: 1,   // the simulation starts paused: press Play (Space) to run
   undo: [],
 };
 
@@ -1170,7 +1170,8 @@ initPeopleMeshes();
 sim.trackScore = (pid, pi) => (waitingAt(pid)[pi] || 0) * 2;
 buildPalette();
 for (const id of ['palette', 'cameraPanel', 'minimapWrap']) addCollapseButton(document.getElementById(id));
-setTool('build');
+setTool('select');                                   // open on the Select tool
+$('#btnPlay').setAttribute('aria-pressed', ui.playing);
 let loaded = false;
 try {
   const raw = localStorage.getItem(STORE);

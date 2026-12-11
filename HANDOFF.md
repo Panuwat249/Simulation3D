@@ -232,3 +232,5 @@ Debug ใน console: `window.TrackLab` = `{ layout, sim, R, cam, ui, buildDemo,
   - ข้อมูลอยู่ที่ `t.carNos[c]` (บันทึกในไฟล์); ช่องว่าง = เลขอัตโนมัติ `carNo(t, c)` = 10 + เลขขบวน + ลำดับตู้
   - แก้ได้ในแผงรถไฟ หัวข้อ 'เลขตู้'; `trainSig` รวม carNos ไว้แล้ว รถจึงสร้างใหม่เมื่อเลขเปลี่ยน
 - ตำแหน่งประตูวัดจากเส้นขอบประตูในโมเดล: sim.js `DOOR_Z` แยก car / lead (tail = lead กลับหัว) ใช้ทั้ง render (`addDoorRig`) และ people (`doorOffsets(c, n)`)
+- ไม่มีต้นไม้แล้ว: render.js ไม่เรียก scatterTrees() (ฟังก์ชันยังอยู่ถ้าจะเอากลับ)
+- เปิดเว็บ: เครื่องมือเริ่มที่ 'เลือก' (ui.tool = 'select') และการจำลองหยุดอยู่ (ui.playing = false) ต้องกดเล่นหรือ Space เอง

@@ -613,7 +613,7 @@ export function rebuildTrack(force = false) {
     R.trackRoot.add(g);
   }
   rebuildEnds();
-  clearTimeout(R._treeT); R._treeT = setTimeout(scatterTrees, 300);
+  // no trees in the scene (user preference); scatterTrees() is kept for anyone who wants them back
 }
 
 function updateSwitchStrips() {
