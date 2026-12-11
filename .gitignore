@@ -1,0 +1,7 @@
+# Source models: large, only needed to rebuild models/models.js in Blender
+red+line.skp
+models/red+line.blend
+models/source/
+
+# Blender backups
+*.blend1
