@@ -373,12 +373,12 @@ function addStation(g, piece, gm) {
     const slabParts = [];
     if (info.cross === 'under') {
       const hx0 = info.xu + 0.1, hx1 = info.xu + 2.13;
-      const za = P.zc - PLAT_W / 2, zb = P.zc + PLAT_W / 2, hz0 = P.zStair - 0.335, hz1 = P.zStair + 0.335;
+      const za = P.zc - P.w / 2, zb = P.zc + P.w / 2, hz0 = P.zStair - 0.335, hz1 = P.zStair + 0.335;
       slabParts.push([0.3, hx0, za, zb], [hx1, L - 0.3, za, zb], [hx0, hx1, za, hz0], [hx0, hx1, hz1, zb]);
       // stencil mask over the opening (hides the ground plane inside the well)
       const mask = box(hx1 - hx0, 0.002, hz1 - hz0, wellMask, (hx0 + hx1) / 2, PLAT_H - 0.004, P.zStair);
       mask.castShadow = mask.receiveShadow = false; mask.renderOrder = -10;
-    } else slabParts.push([0.3, L - 0.3, P.zc - PLAT_W / 2, P.zc + PLAT_W / 2]);
+    } else slabParts.push([0.3, L - 0.3, P.zc - P.w / 2, P.zc + P.w / 2]);
     for (const [x0, x1, z0, z1] of slabParts) {
       if (x1 - x0 < 0.01 || z1 - z0 < 0.01) continue;
       const slab = box(x1 - x0, sh, z1 - z0, M.plat, (x0 + x1) / 2, sy, (z0 + z1) / 2, slabParts.length > 1 ? 0.02 : 0.08);
@@ -398,15 +398,18 @@ function addStation(g, piece, gm) {
     const gaps = info.cross === 'bridge' ? [[info.xu - 0.7, info.xu + 2.3]] : [];
     const spans = splitSpan(0.9, L - 0.9, gaps);
     for (const [a, b] of spans) {
-      const len = b - a, cx = (a + b) / 2, zr = P.zc + s * 0.05;
-      box(len, 0.06, 1.78, M.roofUnder, cx, PLAT_H + 1.72, zr);
-      box(len + 0.06, 0.09, 1.84, M.roof, cx, PLAT_H + 1.79, zr, 0.04);
+      // canopy from just over the platform edge to the back (island halves stop at the middle, no overlap)
+      const len = b - a, cx = (a + b) / 2;
+      const cz0 = P.zEdge - s * 0.09, cz1 = P.island ? P.zBack - s * 0.004 : P.zBack + s * 0.19;
+      const cd = Math.abs(cz1 - cz0), zr = (cz0 + cz1) / 2;
+      box(len, 0.06, cd, M.roofUnder, cx, PLAT_H + 1.72, zr);
+      box(len + 0.06, 0.09, cd + (P.island ? 0 : 0.06), M.roof, cx, PLAT_H + 1.79, zr + (P.island ? 0 : s * 0.015), 0.04);
       box(len, 0.16, 0.06, M.roof, cx, PLAT_H + 1.7, zr - s * 0.9);       // fascia over the track side
       const n = Math.max(1, Math.round(len / 2.2));
       for (let i = 0; i <= n; i++) {
         const x = a + 0.25 + (len - 0.5) * i / n;
         box(0.07, 1.72, 0.07, M.post, x, PLAT_H + 0.86, P.zBack - s * 0.22);
-        box(0.06, 0.06, 1.0, M.post, x, PLAT_H + 1.64, zr + s * 0.25);   // bracket
+        box(0.06, 0.06, Math.min(1.0, cd * 0.56), M.post, x, PLAT_H + 1.64, P.zBack - s * (0.22 + Math.min(1.0, cd * 0.56) / 2)); // bracket
         if (i < n) {
           const lx = x + (len - 0.5) / n / 2;
           box(0.6, 0.03, 0.12, M.lamp, lx, PLAT_H + 1.67, zr - s * 0.2);
@@ -435,8 +438,8 @@ function addStation(g, piece, gm) {
   if (info.cross !== 'none') buildCrossing(sg, info, box, M);
 
   if (info.elevated) {
-    // stairs from the ground up to the end of platform A + ticket kiosk
-    const A = plats[0];
+    // stairs from the ground up to the end of the entrance platform + ticket kiosk
+    const A = plats[Math.max(0, info.entry)];
     const x0 = L - 0.4, run = info.stairRun, top = PLAT_H, bottom = -piece.y;
     stairs(sg, box, M, x0, x0 + run, A.zStair, top, bottom, 0.62);
     const kx = x0 + run + 1.1, kz = A.zStair + A.side * 1.0;
@@ -447,9 +450,11 @@ function addStation(g, piece, gm) {
     nm.position.set(kx, bottom + 1.35, kz);
     sg.add(nm);
   } else {
-    // station building behind platform A, its door opens onto the platform
-    const A = plats[0], s = A.side;
-    const bz = A.zBack + s * 0.95, bx = info.doorX;
+    // station building behind the entrance platform, its door opens onto the platform; with only
+    // island platforms it stands beside the tracks and the way in is down to the crossing
+    const A = info.entry >= 0 ? plats[info.entry] : { side: -1, zBack: info.bz + 0.95 };
+    const s = A.side;
+    const bz = info.entry >= 0 ? A.zBack + s * 0.95 : info.bz, bx = info.doorX;
     box(3.8, 1.7, 1.9, M.wall, bx, 0.85, bz, 0.1);
     box(4.2, 0.12, 2.3, M.roof, bx, 1.76, bz, 0.05);
     box(3.0, 0.32, 0.02, M.window, bx, 1.3, bz - s * 0.96);        // clerestory facing platform
@@ -503,11 +508,14 @@ function stairs(sg, box, M, xa, xb, z, yA, yB, width, withRails = true) {
 const wellMask = new THREE.MeshBasicMaterial({ colorWrite: false, depthWrite: false, stencilWrite: true, stencilRef: 1, stencilFunc: THREE.AlwaysStencilFunc, stencilZPass: THREE.ReplaceStencilOp });
 
 function buildCrossing(sg, info, box, M) {
-  const [A, B] = info.plats;
+  const plats = info.plats;
+  const A = plats[0], B = plats[plats.length - 1];
   const xu = info.xu, yX = info.yX, xc = xu - 0.2;
-  const z0 = A.zStair - 0.45, z1 = B.zStair + 0.45;
+  // without an outer platform the crossing runs on to the station building beside track 1
+  const z0 = info.elevated || info.entry >= 0 ? A.zStair - 0.45 : Math.min(A.zStair - 0.45, info.bz - 0.3), z1 = B.zStair + 0.45;
+  const many = plats.length > 2;
   if (info.cross === 'under') {
-    for (const P of [A, B]) {
+    for (const P of plats) {
       // opening in the platform (cut out of the slab) with railings around it
       for (const side of [-1, 1]) {
         box(2.0, 0.035, 0.035, M.rail, xu + 1.1, PLAT_H + 0.4, P.zStair + side * 0.35);
@@ -519,24 +527,28 @@ function buildCrossing(sg, info, box, M) {
       stairs(sg, box, M, xu + 2.1, xu + 0.15, P.zStair, PLAT_H, yX, 0.62, false);
       for (const side of [-1, 1]) box(2.1, PLAT_H - yX, 0.05, M.tunnel, xu + 1.1, (PLAT_H + yX) / 2, P.zStair + side * 0.36);
       // sign: down arrow
-      const sgn = makeLabel('ทางลอด ชานชาลา ' + (P === A ? 2 : 1), 0.34);
+      const sgn = makeLabel(many ? 'ทางลอด ไปชานชาลาอื่น' : 'ทางลอด ชานชาลา ' + (P === A ? 2 : 1), 0.34);
       sgn.position.set(xu + 1.1, PLAT_H + 0.85, P.zStair);
       sg.add(sgn);
     }
-    // passage under both tracks
+    // passage under all tracks
     const len = z1 - z0, zc = (z0 + z1) / 2;
     box(1.1, 0.08, len, M.tunnelFloor, xc, yX - 0.04, zc);
     box(1.1, 0.06, len, M.tunnel, xc, yX + 0.93, zc);
     box(0.06, 0.95, len, M.tunnel, xc - 0.55, yX + 0.47, zc);
-    const inner = (B.zStair - 0.36) - (A.zStair + 0.36);
-    box(0.06, 0.95, inner, M.tunnel, xc + 0.55, yX + 0.47, (A.zStair + B.zStair) / 2);
-    // close the passage: end walls, the short outer wall pieces beyond each stair, and the stair shafts
+    // stair side wall: solid between the stair openings
+    const opens = plats.map(P => P.zStair).sort((a, b) => a - b);
+    for (let i = 0; i < opens.length - 1; i++) {
+      const za = opens[i] + 0.36, zb = opens[i + 1] - 0.36;
+      if (zb - za > 0.01) box(0.06, 0.95, zb - za, M.tunnel, xc + 0.55, yX + 0.47, (za + zb) / 2);
+    }
+    // close the passage: end walls, the short outer wall pieces beyond the end stairs
     for (const [ze, s] of [[z0, -1], [z1, 1]]) {
       box(1.16, 1.02, 0.06, M.tunnel, xc, yX + 0.47, ze + s * 0.03);
-      const zi = (s < 0 ? A.zStair : B.zStair) + s * 0.36;
+      const zi = (s < 0 ? opens[0] : opens[opens.length - 1]) + s * 0.36;
       box(0.06, 0.95, Math.abs(ze - zi) + 0.06, M.tunnel, xc + 0.55, yX + 0.47, (ze + zi) / 2);
     }
-    for (const P of [A, B]) {
+    for (const P of plats) {
       box(0.06, PLAT_H - yX, 0.78, M.tunnel, xu + 2.16, (PLAT_H + yX) / 2, P.zStair);      // far end under the top step
       box(1.85, 0.06, 0.72, M.tunnelFloor, xu + 1.2, yX - 0.03, P.zStair);                 // shaft floor
       const hh = PLAT_H - (yX + 0.96);                                                    // header over the stair foot
@@ -547,7 +559,7 @@ function buildCrossing(sg, info, box, M) {
   } else {
     // footbridge
     const yB = yX;
-    for (const P of [A, B]) {
+    for (const P of plats) {
       stairs(sg, box, M, xu + 2.1, xu + 0.15, P.zStair, PLAT_H, yB, 0.62);
       for (const side of [-1, 1]) box(1.95, 0.5, 0.012, M.glass, xu + 1.12, (PLAT_H + yB) / 2 + 0.3, P.zStair + side * 0.33);
     }
@@ -559,9 +571,14 @@ function buildCrossing(sg, info, box, M) {
     }
     box(1.3, 0.08, len + 0.2, M.roof, xc, yB + 1.05, zc, 0.03);
     for (const z of [z0 + 0.1, z1 - 0.1]) for (const side of [-1, 1]) box(0.05, 1.05, 0.05, M.post, xc + side * 0.55, yB + 0.52, z);
-    // column between the tracks
-    const zm = info.D / 2;
-    box(0.22, yB, 0.22, M.concrete, xc, yB / 2, zm, 0.05);
+    // columns between neighbouring tracks that have no platform between them
+    const zT = info.zT;
+    for (let i = 0; i < zT.length - 1; i++) {
+      const between = plats.some(P => (P.zEdge - zT[i]) * (P.zEdge - zT[i + 1]) < 0);
+      if (between) continue;
+      const zm = (zT[i] + zT[i + 1]) / 2;
+      box(0.22, yB, 0.22, M.concrete, xc, yB / 2, zm, 0.05);
+    }
     const sgn = makeLabel('สะพานข้ามชานชาลา', 0.36);
     sgn.position.set(xc, yB + 1.35, zc);
     sg.add(sgn);

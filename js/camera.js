@@ -7,7 +7,7 @@ import { R, resize } from './render.js';
 import { sim, pointBehind } from './sim.js';
 
 export const cam = {
-  shots: [],            // [{pos:[x,y,z], target:[x,y,z], dur:seconds to fly here}]
+  shots: [],            // [{pos:[x,y,z], target:[x,y,z], dur:seconds to fly here, hold:seconds to stay still here}]
   playing: false, loop: false, t: 0, onEnd: null,
   followId: null,
   rec: null,            // {recorder, chunks, start, mime, prevStyle}
@@ -18,7 +18,7 @@ const ease = (u) => 0.5 - 0.5 * Math.cos(Math.PI * u); // ease-in-out (sine)
 
 export function addShot() {
   const p = R.camera.position, t = R.controls.target;
-  cam.shots.push({ pos: [p.x, p.y, p.z], target: [t.x, t.y, t.z], dur: cam.shots.length ? 4 : 0 });
+  cam.shots.push({ pos: [p.x, p.y, p.z], target: [t.x, t.y, t.z], dur: cam.shots.length ? 4 : 0, hold: 0 });
 }
 export function gotoShot(i) {
   const s = cam.shots[i];
@@ -35,7 +35,29 @@ function flyTo(shot, dur) {
   };
 }
 
-function totalDur() { return cam.shots.slice(1).reduce((a, s) => a + Math.max(0.2, +s.dur || 0), 0); }
+const durOf = (s) => Math.max(0.2, +s.dur || 0);
+const holdOf = (s) => Math.max(0, +s.hold || 0);
+
+/**
+ * Timeline of the camera path: holds (stand still at a shot) and runs (fly through shots).
+ * Shots without a hold are flown through without stopping, eased over the whole run, so a path
+ * with no holds moves exactly as before; a hold makes the camera ease in, stop, wait, and ease out.
+ */
+function timeline() {
+  const n = cam.shots.length, ph = [];
+  if (holdOf(cam.shots[0])) ph.push({ hold: 0, d: holdOf(cam.shots[0]) });
+  let i = 0;
+  while (i < n - 1) {
+    let j = i + 1;
+    while (j < n - 1 && !holdOf(cam.shots[j])) j++;
+    let d = 0;
+    for (let k = i + 1; k <= j; k++) d += durOf(cam.shots[k]);
+    ph.push({ a: i, b: j, d });
+    if (holdOf(cam.shots[j])) ph.push({ hold: j, d: holdOf(cam.shots[j]) });
+    i = j;
+  }
+  return ph;
+}
 
 export function playPath(onEnd) {
   if (cam.shots.length < 2) return false;
@@ -67,13 +89,14 @@ export function updateCamera(dt) {
   if (cam.playing) {
     const key = JSON.stringify(cam.shots);
     if (key !== curvesKey) { curves = pathCurves(); curvesKey = key; }
-    const T = totalDur();
+    const ph = timeline();
+    const T = ph.reduce((a, p) => a + p.d, 0);
     cam.t += dt;
     if (cam.t >= T) {
       if (cam.loop && !cam.rec) cam.t = 0;
-      else { cam.t = T; applyPathAt(T, T); stopPath(); return; }
+      else { cam.t = T; applyPathAt(T, ph); stopPath(); return; }
     }
-    applyPathAt(cam.t, T);
+    applyPathAt(cam.t, ph);
     return;
   }
   if (fly) {
@@ -98,19 +121,29 @@ export function updateCamera(dt) {
   } else followPrev = null;
 }
 
-function applyPathAt(t, T) {
-  // map eased global time to curve parameter through per-shot durations
-  const te = ease(T ? t / T : 1) * T;
-  let acc = 0, seg = 0, u = 1;
+function applyPathAt(t, ph) {
   const n = cam.shots.length;
-  for (let i = 1; i < n; i++) {
-    const d = Math.max(0.2, +cam.shots[i].dur || 0);
-    if (te <= acc + d || i === n - 1) { seg = i - 1; u = Math.min(1, (te - acc) / d); break; }
-    acc += d;
+  // find the phase that holds time t
+  let acc = 0, cur = ph[ph.length - 1], local = cur.d;
+  for (const p of ph) {
+    if (t <= acc + p.d) { cur = p; local = t - acc; break; }
+    acc += p.d;
   }
-  const p = (seg + u) / (n - 1);
-  R.camera.position.copy(curves[0].getPoint(p));
-  R.controls.target.copy(curves[1].getPoint(p));
+  let pos;
+  if (cur.hold != null) pos = cur.hold / (n - 1);
+  else {
+    // eased time over the run, mapped through each shot's own fly time
+    const te = ease(cur.d ? Math.min(1, local / cur.d) : 1) * cur.d;
+    let a2 = 0, seg = cur.b - 1, u = 1;
+    for (let i = cur.a + 1; i <= cur.b; i++) {
+      const d = durOf(cam.shots[i]);
+      if (te <= a2 + d || i === cur.b) { seg = i - 1; u = Math.min(1, (te - a2) / d); break; }
+      a2 += d;
+    }
+    pos = (seg + u) / (n - 1);
+  }
+  R.camera.position.copy(curves[0].getPoint(pos));
+  R.controls.target.copy(curves[1].getPoint(pos));
   R.camera.lookAt(R.controls.target);
 }
 

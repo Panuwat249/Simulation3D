@@ -261,6 +261,9 @@ kbd {
 .text-input[aria-invalid="true"] { border-color: var(--c-danger); }
 .seg-full { display: flex; width: 100%; }
 .seg-full button { flex: 1; height: 34px; }
+.seg-full + .seg-full { margin-top: var(--sp-2); }
+#camList .stop-meta { flex-wrap: wrap; gap: var(--sp-1) var(--sp-3); }
+#camList .dwell small { white-space: nowrap; }
 .swatches { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
 .swatch {
   width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--c-surface-solid); cursor: pointer;
@@ -472,3 +475,5 @@ kbd {
 .carno-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: var(--sp-2); margin: var(--sp-1) 0 var(--sp-2); }
 .carno { display: flex; flex-direction: column; gap: 2px; font-size: var(--fs-xs); color: var(--c-text-3); line-height: 1.6; }
 .carno .text-input { min-height: 36px; text-align: center; font-weight: 700; letter-spacing: .04em; }
+.trk-grid { display: grid; grid-template-columns: 1fr 1fr; gap: var(--sp-2); margin-bottom: var(--sp-2); }
+.st-diagram { display: block; width: 100%; height: auto; color: var(--c-text-2); background: var(--c-sunken); border-radius: var(--r-sm); margin-bottom: var(--sp-2); }

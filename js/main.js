@@ -5,7 +5,8 @@
 import * as THREE from 'three';
 import {
   layout, DEFS, PALETTE_ORDER, LEVEL_H, S, makePiece, addPiece, removePiece, relink, openEnds, stations,
-  placementForAttach, sampleLocal, toWorld, segLen, serializePieces, loadPieces, angNorm, stationInfo,
+  placementForAttach, sampleLocal, toWorld, segLen, serializePieces, loadPieces, angNorm, stationInfo, computeConns,
+  stationKey, stationTracks, stationIsLong, MAX_TRACKS,
 } from './track.js';
 import {
   sim, createTrain, removeTrain, startTrain, stopTrain, reverseTrain, stepSim, trainStatus, sanitizeTrains,
@@ -39,6 +40,7 @@ const ui = {
 // icons
 // ---------------------------------------------------------
 const ICON = {
+  move: '<svg class="i" viewBox="0 0 24 24"><path d="M12 3v18M3 12h18M12 3l-3 3M12 3l3 3M12 21l-3-3M12 21l3-3M3 12l3-3M3 12l3 3M21 12l-3-3M21 12l-3 3"/></svg>',
   trash: '<svg class="i" viewBox="0 0 24 24"><path d="M4 7h16M10 11v6M14 11v6M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3"/></svg>',
   x: '<svg class="i" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6 6 18"/></svg>',
   plus: '<svg class="i" viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg>',
@@ -55,7 +57,9 @@ const ICON = {
 /** Top-view SVG of a piece, drawn from its real geometry. */
 function pieceIcon(type) {
   const def = DEFS[type];
-  const sc = 3.4;
+  // fit wide stations (many tracks) into the icon, keep the usual scale for everything else
+  const zs = def.paths.map(p => p.g.oz || 0), spanZ = Math.max(...zs) - Math.min(...zs);
+  const sc = spanZ > 4 ? Math.min(3.4, 26 / spanZ) : 3.4;
   const polys = def.paths.map(p => {
     const n = 16, pts = [];
     for (let i = 0; i <= n; i++) { const l = sampleLocal(p.g, p.g.L * i / n); pts.push([l.x * sc, l.z * sc]); }
@@ -137,6 +141,7 @@ function setLevel(l) { ui.level = Math.max(0, Math.min(4, l)); $('#lvlOut').text
 // tools
 // ---------------------------------------------------------
 function setTool(t) {
+  cancelMove();
   ui.tool = t;
   app.dataset.tool = t;
   $$('.tool').forEach(b => b.setAttribute('aria-pressed', b.dataset.tool === t));
@@ -150,7 +155,7 @@ $$('.tool').forEach(b => b.addEventListener('click', () => setTool(b.dataset.too
 
 function renderHint() {
   const h = {
-    select: '<b>คลิก</b> เลือก <b>คลิกขวา</b> เมนูแก้ไข <b>ลากซ้าย</b> เลื่อนจอ <b>ลากขวา</b> หมุน <b>หมุนล้อ</b> ซูม <b>U</b> ดูทางลอด',
+    select: '<b>คลิก</b> เลือก <b>ลากชิ้นที่เลือก</b> ย้าย <b>Shift+ลาก</b> ย้ายทั้งชุด <b>คลิกขวา</b> เมนูแก้ไข <b>ลากซ้าย</b> เลื่อนจอ <b>ลากขวา</b> หมุน <b>หมุนล้อ</b> ซูม <b>U</b> ดูทางลอด',
     build: ui.sticky
       ? '<b>คลิก</b> หรือ <b>Enter</b> ต่อชิ้นถัดไป <b>F</b> สลับปลาย <b>Esc</b> หยุดต่อ'
       : '<b>ชี้</b> ที่ปลายรางสีเหลืองเพื่อต่อ หรือ <b>คลิกพื้น</b> เพื่อวางใหม่ <b>R</b> หมุน <b>F</b> สลับปลาย',
@@ -158,7 +163,10 @@ function renderHint() {
     erase: '<b>คลิก</b> ชิ้นรางหรือรถไฟที่ต้องการลบ <b>Ctrl+Z</b> ย้อนกลับ',
     camera: 'จัดมุมกล้อง แล้ว <b>เพิ่มช็อต</b> หลายช็อต กด <b>เล่นกล้อง</b> หรือ <b>อัดตามช็อต</b> เพื่อทำวิดีโอ',
   }[ui.tool];
-  $('#hint').innerHTML = h;
+  $('#hint').innerHTML = ui.move
+    ? '<b>กำลังย้าย</b> ชี้ที่ปลายรางเพื่อต่อ หรือ <b>คลิกพื้น</b> เพื่อวาง <b>R</b> หมุน <b>F</b> สลับปลาย <b>[ ]</b> ระดับ <b>Esc</b> ยกเลิก'
+    : ui.moveTrain != null ? '<b>คลิกบนราง</b> ที่ต้องการย้ายขบวนไป <b>Esc</b> ยกเลิก'
+    : h;
 }
 
 // ---------------------------------------------------------
@@ -217,22 +225,38 @@ let lastPointer = null;
 function usableConns(type) { const d = DEFS[type]; return d.conns.map((_, i) => i).filter(i => !d.dead.includes(i)); }
 
 function refreshGhost() {
-  if (ui.tool !== 'build' || !lastPointer) { setGhost(null); ui.ghost = null; return; }
+  if ((ui.tool !== 'build' && !ui.move) || !lastPointer) { setGhost(null); ui.ghost = null; return; }
   setPointer(lastPointer.x, lastPointer.y);
   const ends = openEnds();
-  let end = nearestEnd(ends, lastPointer.x, lastPointer.y);
+  const dragging = !!ui.move?.off;
+  // dragging a piece: snap by its own connectors, not by where the pointer is
+  let end = dragging ? null : nearestEnd(ends, lastPointer.x, lastPointer.y);
   if (!end && ui.sticky) end = ends.find(e => e.pid === ui.sticky.pid && e.c === ui.sticky.c) || null;
-  const type = ui.pieceType;
+  const type = ui.move ? ui.move.p.type : ui.pieceType;
+  const gname = ui.move ? ui.move.p.name : DEFS[type].isStation ? 'สถานีใหม่' : '';
   let g;
   if (end) {
     const ks = usableConns(type);
     const k = ks[ui.attachK % ks.length];
-    g = { type, ...placementForAttach(type, k, end), id: -1, name: DEFS[type].isStation ? 'สถานีใหม่' : '' };
+    g = { type, ...placementForAttach(type, k, end), id: -1, name: gname };
   } else {
     const y = ui.level * LEVEL_H;
     const pt = rayPlane(y);
     if (!pt) { setGhost(null); ui.ghost = null; return; }
-    g = { type, x: Math.round(pt.x * 2) / 2, z: Math.round(pt.z * 2) / 2, y, rot: ui.rotFree, id: -1, name: DEFS[type].isStation ? 'สถานีใหม่' : '' };
+    const off = ui.move?.off || { x: 0, z: 0 };
+    g = { type, x: Math.round((pt.x - off.x) * 2) / 2, z: Math.round((pt.z - off.z) * 2) / 2, y, rot: ui.rotFree, id: -1, name: gname };
+    if (dragging) {
+      // a connector of the dragged piece close to an open end clicks onto it
+      let best = null, bd = 1.1;
+      for (const k of usableConns(type)) {
+        const c = toWorld(g, DEFS[type].conns[k]);
+        for (const e of ends) {
+          const d = Math.hypot(c.x - e.x, c.z - e.z);
+          if (d < bd && Math.abs(c.y - e.y) < 0.3) { bd = d; best = { k, e }; }
+        }
+      }
+      if (best) { g = { type, ...placementForAttach(type, best.k, best.e), id: -1, name: gname }; end = best.e; }
+    }
   }
   // validity: stay between ground and 4 levels
   const def = DEFS[type];
@@ -242,10 +266,204 @@ function refreshGhost() {
   setGhost(g, ui.ghostBad);
 }
 
+// ---------------------------------------------------------
+// moving things: a piece floats with the pointer (snapping to open ends like a new piece), a train
+// jumps to the next track clicked. Esc or switching tool cancels.
+// ---------------------------------------------------------
+function startMove(pid, drag = false) {
+  const p = layout.pieces.get(pid);
+  if (!p) return false;
+  if (sim.trains.some(t => t.segs.some(s => s.pid === pid))) { toast('มีรถไฟอยู่บนชิ้นนี้ ย้ายรถไฟออกหรือลบรถไฟก่อน (หรือกด Shift ค้างแล้วลาก เพื่อย้ายทั้งชุดพร้อมรถไฟ)', true); return false; }
+  cancelMove();
+  pushUndo();
+  ui.move = { p, rot: ui.rotFree, level: ui.level };
+  if (drag) {
+    // keep the grab point under the pointer while dragging
+    const pt = rayPlane(p.y);
+    ui.move.off = pt ? { x: pt.x - p.x, z: pt.z - p.z } : { x: 0, z: 0 };
+  }
+  ui.rotFree = p.rot;
+  ui.level = Math.max(0, Math.min(4, Math.round(p.y / LEVEL_H))); $('#lvlOut').textContent = ui.level;
+  ui.sticky = null; ui.attachK = 0;
+  removePiece(pid);
+  select(null);
+  changed();
+  view.style.cursor = 'crosshair';
+  renderHint();
+  if (!drag) toast('กำลังย้าย ' + (DEFS[p.type].isStation ? p.name : DEFS[p.type].label) + ' คลิกเพื่อวาง');
+  return true;
+}
+
+// Shift + drag: move a whole connected group of pieces (and the trains standing on it) together.
+function connectedGroup(pid) {
+  const seen = new Set([pid]), stack = [pid];
+  while (stack.length) {
+    const p = layout.pieces.get(stack.pop());
+    for (const l of p.links) if (l && !seen.has(l.pid)) { seen.add(l.pid); stack.push(l.pid); }
+  }
+  return [...seen].map(id => layout.pieces.get(id));
+}
+let groupDrag = null;
+function startGroupDrag(pid) {
+  const p = layout.pieces.get(pid);
+  const pt = rayPlane(p.y);
+  if (!pt) return false;
+  pushUndo();
+  const pieces = connectedGroup(pid);
+  groupDrag = { y: p.y, start: pt, pieces: pieces.map(q => ({ q, x: q.x, z: q.z })), last: 0, dx: 0, dz: 0 };
+  view.style.cursor = 'grabbing';
+  toast('ย้ายทั้งชุด ' + pieces.length + ' ชิ้น');
+  return true;
+}
+function updateGroupDrag(force = false) {
+  const pt = rayPlane(groupDrag.y);
+  if (!pt) return;
+  groupDrag.dx = Math.round((pt.x - groupDrag.start.x) * 4) / 4;
+  groupDrag.dz = Math.round((pt.z - groupDrag.start.z) * 4) / 4;
+  const now = performance.now();
+  if (!force && now - groupDrag.last < 60) return;     // rebuilding meshes every frame is heavy
+  groupDrag.last = now;
+  for (const { q, x, z } of groupDrag.pieces) { q.x = x + groupDrag.dx; q.z = z + groupDrag.dz; computeConns(q); }
+  relink();
+}
+function finishGroupDrag() {
+  updateGroupDrag(true);
+  const moved = groupDrag.dx || groupDrag.dz;
+  groupDrag = null;
+  view.style.cursor = '';
+  if (!moved) { ui.undo.pop(); return; }
+  changed();
+  toast('ย้ายทั้งชุดแล้ว');
+}
+function finishMove(g) {
+  const m = ui.move; ui.move = null;
+  const p = m.p;
+  Object.assign(p, { x: g.x, z: g.z, y: g.y, rot: g.rot });
+  computeConns(p);
+  addPiece(p);
+  ui.rotFree = m.rot; ui.level = m.level; $('#lvlOut').textContent = ui.level;
+  setGhost(null); ui.ghost = null;
+  select({ pid: p.id });
+  changed();
+  renderHint();
+  toast('ย้ายแล้ว');
+}
+function cancelMove() {
+  if (ui.move) {
+    const m = ui.move; ui.move = null;
+    addPiece(m.p);                       // put it back where it was
+    ui.undo.pop();
+    ui.rotFree = m.rot; ui.level = m.level; $('#lvlOut').textContent = ui.level;
+    setGhost(null); ui.ghost = null;
+    changed(); renderHint();
+    return true;
+  }
+  if (ui.moveTrain != null) { ui.moveTrain = null; renderHint(); return true; }
+  return false;
+}
+/** Top view of a station's tracks and platforms for the inspector (direction of travel = arrow). */
+function stationDiagram(p) {
+  const info = stationInfo(p);
+  const z0 = Math.min(info.zT[0], ...info.plats.map(P => Math.min(P.zEdge, P.zBack))) - 0.3;
+  const z1 = Math.max(info.zT[info.zT.length - 1], ...info.plats.map(P => Math.max(P.zEdge, P.zBack))) + 0.3;
+  const H = 18 + (z1 - z0) * 11, k = 11, Y = (z) => 9 + (z - z0) * k;
+  const plats = info.plats.map(P => { const a = Math.min(P.zEdge, P.zBack), b = Math.max(P.zEdge, P.zBack);
+    return `<rect x="34" y="${Y(a).toFixed(1)}" width="196" height="${((b - a) * k).toFixed(1)}" rx="3" fill="var(--c-primary)" opacity=".28"/>`; }).join('');
+  const tracks = info.zT.map((z, i) => `<line x1="14" x2="250" y1="${Y(z).toFixed(1)}" y2="${Y(z).toFixed(1)}" stroke="currentColor" stroke-width="${i === DEFS[p.type].anchor ? 3 : 2}" stroke-linecap="round"/>
+    <text x="4" y="${(Y(z) + 4).toFixed(1)}" font-size="10" fill="currentColor">${i + 1}</text>`).join('');
+  return `<svg class="st-diagram" viewBox="0 0 264 ${H.toFixed(0)}" role="img" aria-label="ผังรางและชานชาลา">
+    ${plats}${tracks}<path d="M238 ${(H / 2 - 5).toFixed(1)} l8 5 -8 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" opacity=".5"/></svg>`;
+}
+
+/**
+ * Add or remove a track on one side of a station (side -1 = left, +1 = right of the travel direction).
+ * Tracks that stay keep their exact place, so links to switches and lines are kept.
+ */
+function editTracks(p, side, delta) {
+  const def = DEFS[p.type];
+  let gaps = def.gaps || '', a = def.anchor || 0;
+  const n = gaps.length + 1, long = !!def.long;
+  const oldZ = def.paths.map(pa => pa.g.oz || 0);
+  let map, removed = -1, keep = a;     // old index -> new index; which old track the piece origin sits on afterwards
+  if (delta > 0) {
+    if (n >= MAX_TRACKS) { toast('สถานีมีได้สูงสุด ' + MAX_TRACKS + ' ราง', true); return; }
+    // the new track shares an island with its neighbour unless the neighbour already has its platform elsewhere
+    if (side > 0) { const has = n > 1 && gaps[n - 2] === '2'; gaps += (n === 1 || has) ? '1' : '2'; map = (i) => i; }
+    else { const has = n > 1 && gaps[0] === '2'; gaps = ((n === 1 || has) ? '1' : '2') + gaps; map = (i) => i + 1; }
+  } else {
+    if (n <= 1) { toast('สถานีต้องมีอย่างน้อย 1 ราง', true); return; }
+    removed = side > 0 ? n - 1 : 0;
+    if (sim.trains.some(t => t.segs.some(s => s.pid === p.id && s.pi === removed))) { toast('มีรถไฟอยู่บนรางที่จะลบ ย้ายรถไฟออกก่อน', true); return; }
+    if (side > 0) { gaps = gaps.slice(0, -1); map = (i) => (i === removed ? -1 : i); }
+    else { gaps = gaps.slice(1); map = (i) => (i === removed ? -1 : i - 1); }
+    if (removed === a) keep = side > 0 ? a - 1 : a + 1;
+  }
+  pushUndo();
+  const dz = oldZ[keep];                            // lateral shift of the origin when its track goes away
+  const c = Math.cos(p.rot), sn = Math.sin(p.rot);
+  p.x += -dz * sn; p.z += dz * c;
+  p.type = stationKey(gaps, map(keep), long);
+  computeConns(p);
+  relink();
+  const remap = (s) => { if (s.pid === p.id) s.pi = map(s.pi); };
+  for (const t of sim.trains) {
+    t.segs.forEach(remap);
+    if (t.plan) t.plan.forEach(remap);
+    for (const st of t.route.stops) if (st.pid === p.id && st.track != null) st.track = map(st.track) < 0 ? null : map(st.track);
+    if (t.running && (t.segs.some(s => s.pid === p.id) || t.route.stops.some(s => s.pid === p.id))) startTrain(t);
+  }
+  for (const q of people.list) if (q.pid === p.id) q.pid = -1;   // platforms changed: clear people there
+  layout.version++;
+  changed();
+  renderInspector();
+  toast((delta > 0 ? 'เพิ่มราง' : 'ลดราง') + (side > 0 ? 'ขวา' : 'ซ้าย') + ' เหลือ ' + (gaps.length + 1) + ' ราง');
+}
+
+/** Change a station to another station type (track count / length). Connector 0 stays put. */
+function setStationType(p, type) {
+  if (!DEFS[type] || p.type === type) return;
+  const n = DEFS[type].paths.length, L = DEFS[type].paths[0].g.L, oldL = DEFS[p.type].paths[0].g.L;
+  const blocked = sim.trains.some(t => t.segs.some(s => s.pid === p.id && (s.pi >= n || (L < oldL))));
+  if (blocked) { toast('มีรถไฟอยู่บนรางที่จะเปลี่ยน ย้ายรถไฟออกก่อน', true); renderInspector(); return; }
+  pushUndo();
+  p.type = type;
+  computeConns(p);
+  relink();
+  for (const t of sim.trains) for (const st of t.route.stops) if (st.pid === p.id && st.track != null && st.track >= n) st.track = null;
+  for (const q of people.list) if (q.pid === p.id) q.pid = -1;   // platforms changed: clear people there
+  layout.version++;
+  changed();
+  renderInspector();
+  toast(DEFS[type].label);
+}
+
+function startMoveTrain(tid) {
+  cancelMove();
+  ui.moveTrain = tid;
+  renderHint();
+  toast('คลิกรางที่ต้องการย้ายขบวนไปวาง');
+}
+function finishMoveTrain(pid) {
+  const tid = ui.moveTrain; ui.moveTrain = null;
+  const t = sim.trains.find(x => x.id === tid);
+  if (!t) return;
+  const p = layout.pieces.get(pid);
+  const d = serializeTrains().find(x => x.id === tid);
+  pushUndo();
+  removeTrain(tid);
+  const { segs, headS, ...keep } = d;
+  const nt = createTrain({ pid, pi: DEFS[p.type].isSwitch ? p.state : 0, dir: 1 }, { ...keep, running: false });
+  if (d.running) startTrain(nt);
+  select({ tid: nt.id });
+  changed(); renderHint();
+  toast('ย้าย ' + nt.name + ' แล้ว');
+}
+
 function placeGhost() {
   const g = ui.ghost;
   if (!g) return;
   if (ui.ghostBad) { toast('วางไม่ได้ ราง ต่ำกว่าพื้นหรือสูงเกินไป', true); return; }
+  if (ui.move) { finishMove(g); return; }
   pushUndo();
   const p = addPiece(makePiece(g.type, g.x, g.z, g.y, g.rot));
   // keep chaining from the new piece's first free end (not the one we just attached)
@@ -268,9 +486,28 @@ view.addEventListener('pointerdown', (e) => {
   closeCtxMenu();
   down = { x: e.clientX, y: e.clientY, b: e.button, drag: false };
   if (e.button === 1 || e.button === 2) view.style.cursor = 'grabbing';
+  // press on the selected piece (or Shift + any piece) in the select tool: drag it instead of panning
+  if (e.button === 0 && ui.tool === 'select' && !ui.move && ui.moveTrain == null && ui.routePick == null && !cam.playing) {
+    setPointer(e.clientX, e.clientY);
+    const pid = (e.shiftKey || ui.sel?.pid != null) ? pickPiece() : null;
+    if (pid != null && (e.shiftKey || (ui.sel?.pid === pid && pickTrain() == null))) {
+      down.piece = pid; down.group = e.shiftKey;
+      R.controls.enabled = false;
+    }
+  }
 });
 view.addEventListener('pointermove', (e) => {
   lastPointer = { x: e.clientX, y: e.clientY };
+  if (down && down.piece != null) {
+    if (!down.drag && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) {
+      setPointer(down.x, down.y);          // grab offset from where the press happened
+      down.drag = down.group ? startGroupDrag(down.piece) : startMove(down.piece, true);
+      if (!down.drag) { down.piece = null; down.dead = true; R.controls.enabled = true; }
+    }
+    setPointer(e.clientX, e.clientY);
+    if (down.drag) { if (down.group) updateGroupDrag(); else refreshGhost(); }
+    return;
+  }
   if (down && down.b === 0 && !down.drag && Math.hypot(e.clientX - down.x, e.clientY - down.y) > 6) {
     // a left drag is a pan: stop following a train so the pan is not undone, hide the ghost while moving
     down.drag = true;
@@ -279,7 +516,7 @@ view.addEventListener('pointermove', (e) => {
     if (ui.tool === 'build') { setGhost(null); ui.ghost = null; }
   }
   if (down) return;
-  if (ui.tool === 'build' && !down) refreshGhost();
+  if ((ui.tool === 'build' || ui.move) && !down) { refreshGhost(); if (ui.move) return; }
   if (ui.tool === 'select' || ui.tool === 'erase' || ui.tool === 'train') {
     setPointer(e.clientX, e.clientY);
     const hit = (ui.tool !== 'train' && pickTrain() != null) || pickPiece() != null;
@@ -289,6 +526,17 @@ view.addEventListener('pointermove', (e) => {
 view.addEventListener('pointerleave', () => { lastPointer = null; if (ui.tool === 'build') { setGhost(null); ui.ghost = null; } });
 view.addEventListener('pointerup', (e) => {
   const d = down; down = null;
+  if (d && d.piece != null) {
+    R.controls.enabled = !cam.playing;
+    if (d.drag) {
+      setPointer(e.clientX, e.clientY);
+      lastPointer = { x: e.clientX, y: e.clientY };
+      if (d.group) finishGroupDrag();
+      else if (ui.move) { refreshGhost(); placeGhost(); if (ui.move) toast('วางตรงนี้ไม่ได้ ลากไปที่อื่น หรือคลิกเพื่อวาง Esc ยกเลิก', true); }
+      return;
+    }
+  }
+  if (d?.dead) return;
   if (d && (d.b !== 0 || d.drag)) view.style.cursor = ui.tool === 'build' ? 'crosshair' : '';
   const moved = d ? Math.hypot(e.clientX - d.x, e.clientY - d.y) : 0;
   // a right click that did not drag (rotate) opens the edit menu
@@ -298,6 +546,12 @@ view.addEventListener('pointerup', (e) => {
   setPointer(e.clientX, e.clientY);
   lastPointer = { x: e.clientX, y: e.clientY };
   if (ui.routePick != null) { pickRoutePoint(); return; }
+  if (ui.move) { refreshGhost(); placeGhost(); return; }
+  if (ui.moveTrain != null) {
+    const pid = pickPiece();
+    if (pid == null) { toast('คลิกบนรางเพื่อวางขบวน หรือกด Esc เพื่อยกเลิก'); return; }
+    finishMoveTrain(pid); return;
+  }
   if (ui.tool === 'build') { refreshGhost(); placeGhost(); return; }
   if (ui.tool === 'select' || ui.tool === 'camera') {
     const tid = pickTrain();
@@ -359,6 +613,7 @@ function openInspector() { if (insp.classList.contains('collapsed')) setCollapse
 function openCtxMenu(cx, cy) {
   if (cam.playing || cam.rec) return;
   if (ui.routePick != null) { setRoutePick(null); return; }
+  if (cancelMove()) { toast('ยกเลิกการย้าย'); return; }
   setPointer(cx, cy);
   const tid = pickTrain();
   const pid = tid == null ? pickPiece() : null;
@@ -373,6 +628,7 @@ function openCtxMenu(cx, cy) {
     items.push({ icon: ICON.swap, label: 'กลับทิศ', run: () => inspAct('reverse') });
     items.push({ icon: ICON.eye, label: cam.followId === tid ? 'เลิกตามกล้อง' : 'ให้กล้องตามขบวนนี้', run: () => inspAct('follow') });
     items.push({ icon: ICON.link, label: 'กำหนดเส้นทางบนแผนที่', run: () => inspAct('pickRoute') });
+    items.push({ icon: ICON.move, label: 'ย้ายขบวนไปรางอื่น (M)', run: () => startMoveTrain(tid) });
     items.push({ icon: ICON.info, label: 'แก้ไขรายละเอียดขบวน', run: openInspector });
     sep();
     items.push({ icon: ICON.trash, label: 'ลบขบวนนี้', danger: true, run: () => inspAct('delete') });
@@ -388,6 +644,7 @@ function openCtxMenu(cx, cy) {
       items.push({ icon: ICON.eye, label: bridge ? 'ไปดูสะพานลอย' : 'มุดลงไปดูทางลอด', run: () => viewCrossing(p) });
     }
     if (insp.querySelector('[data-act="extend"]')) items.push({ icon: ICON.link, label: 'ต่อรางจากชิ้นนี้', run: () => inspAct('extend') });
+    items.push({ icon: ICON.move, label: 'ย้ายตำแหน่ง (M)', run: () => startMove(pid) });
     items.push({ icon: ICON.plus, label: 'วางรถไฟบนรางนี้', run: () => placeTrain(pid) });
     items.push({ icon: ICON.info, label: 'แก้ไขรายละเอียด', run: openInspector });
     sep();
@@ -508,12 +765,13 @@ document.addEventListener('keydown', (e) => {
     if (cam.rec) { stopRecording(); return; }
     if (ui.routePick != null) { setRoutePick(null); return; }
     if (cam.playing) { stopPath(); return; }
+    if (cancelMove()) { toast('ยกเลิกการย้าย'); return; }
     closeMenus();
     if (ui.sticky) { ui.sticky = null; renderHint(); refreshGhost(); return; }
     if (ui.sel) { select(null); return; }
   }
   if (typing) return;
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
+  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); cancelMove(); undo(); return; }
   const k = e.key.toLowerCase();
   if (k === ' ') { e.preventDefault(); togglePlay(); }
   else if (k === '1') setTool('select');
@@ -521,9 +779,10 @@ document.addEventListener('keydown', (e) => {
   else if (k === '3') setTool('train');
   else if (k === '4') setTool('erase');
   else if (k === '5') setTool('camera');
-  else if (k === 'r' && ui.tool === 'build') { ui.rotFree = angNorm(ui.rotFree + (e.shiftKey ? -1 : 1) * Math.PI / 8); refreshGhost(); }
-  else if (k === 'f' && ui.tool === 'build') { ui.attachK++; refreshGhost(); }
-  else if (k === 'enter' && ui.tool === 'build') { refreshGhost(); placeGhost(); }
+  else if (k === 'm' && ui.sel && !ui.move) { if (ui.sel.pid != null) startMove(ui.sel.pid); else startMoveTrain(ui.sel.tid); }
+  else if (k === 'r' && (ui.tool === 'build' || ui.move)) { ui.rotFree = angNorm(ui.rotFree + (e.shiftKey ? -1 : 1) * Math.PI / 8); refreshGhost(); }
+  else if (k === 'f' && (ui.tool === 'build' || ui.move)) { ui.attachK++; refreshGhost(); }
+  else if (k === 'enter' && (ui.tool === 'build' || ui.move)) { refreshGhost(); placeGhost(); }
   else if ((k === 'delete' || k === 'backspace') && ui.sel) { deleteSelection(); }
   else if (k === 'x') toggleXray();
   else if (k === 't') topView();
@@ -607,7 +866,7 @@ function viewCrossing(p) {
     p = list.sort((a, b) => Math.hypot(a.x - tg.x, a.z - tg.z) - Math.hypot(b.x - tg.x, b.z - tg.z))[0];
   }
   const info = stationInfo(p);
-  const c = toWorld(p, { x: info.xu, z: info.D / 2, y: info.yX, h: 0 });
+  const c = toWorld(p, { x: info.xu, z: info.zMid, y: info.yX, h: 0 });
   const dx = Math.cos(p.rot), dz = Math.sin(p.rot), lx = -dz, lz = dx;
   cam.followId = null;
   if (info.cross === 'bridge') {
@@ -621,11 +880,12 @@ function viewCrossing(p) {
   viewCrossing.last = p.id; viewCrossing.inside = inside;
   const W = (x, z, y) => toWorld(p, { x, z, y, h: 0 });
   if (inside) {
-    const a = W(info.xu, info.plats[0].zc - 0.3, info.yX + 0.42), b = W(info.xu, info.plats[1].zc, info.yX + 0.38);
+    const a = W(info.xu, info.plats[0].zc - 0.3, info.yX + 0.42), b = W(info.xu, info.plats[info.plats.length - 1].zc, info.yX + 0.38);
     flyCam([a.x, a.y, a.z], [b.x, b.y, b.z]);
     toast('เดินในทางลอด ' + p.name + ' กด U อีกครั้งเพื่อดูจากด้านบน X ขึ้นมาบนดิน');
   } else {
-    const e = W(info.xu - 3.5, info.D / 2 + 5.5, 2.6);
+    const k = Math.max(0, info.D - 1.9);            // wider stations: step back further
+    const e = W(info.xu - 3.5 - k * 0.4, info.zMid + 5.5 + k * 0.8, 2.6 + k * 0.45);
     flyCam([e.x, e.y, e.z], [c.x, c.y + 0.3, c.z]);
     toast('มองทะลุพื้นลงไปที่ทางลอด ' + p.name + ' กด U อีกครั้งเพื่อเข้าไปในทางลอด');
   }
@@ -734,10 +994,23 @@ function renderPieceInspector(p) {
     </div>
     ${def.isStation ? `<div class="section"><h3>ชื่อสถานี</h3><input class="text-input" id="stName" value="${esc(p.name)}" maxlength="30"></div>
       <div class="section"><h3>ผู้โดยสารรอรถ</h3>
-        <dl class="kv">${(def.double ? [0, 1] : [0]).map(k => `<dt>ชานชาลา ${k + 1}</dt><dd data-live-wait="${k}">0 คน</dd>`).join('')}</dl>
+        <dl class="kv">${def.paths.map((_, k) => k).map(k => `<dt>ชานชาลา ${k + 1}</dt><dd data-live-wait="${k}">0 คน</dd>`).join('')}</dl>
         <div class="stepper-row"><span class="field-label">มาใหม่ต่อนาที</span><span class="tnum" id="rateOut">${p.paxRate ?? 14} คน</span></div>
         <input type="range" class="range" min="0" max="60" step="2" value="${p.paxRate ?? 14}" data-act="paxRate" aria-label="ผู้โดยสารมาใหม่ต่อนาที">
       </div>` : ''}
+    ${def.isStation ? `<div class="section"><div class="stepper-row"><h3>ราง</h3><span class="tnum">${stationTracks(p.type)} ราง</span></div>
+      ${stationDiagram(p)}
+      <div class="trk-grid">
+        <button class="btn btn-sm" data-act="trk" data-v="L+" ${stationTracks(p.type) >= MAX_TRACKS ? 'disabled' : ''}>${ICON.plus}เพิ่มซ้าย</button>
+        <button class="btn btn-sm" data-act="trk" data-v="R+" ${stationTracks(p.type) >= MAX_TRACKS ? 'disabled' : ''}>${ICON.plus}เพิ่มขวา</button>
+        <button class="btn btn-sm" data-act="trk" data-v="L-" ${stationTracks(p.type) <= 1 ? 'disabled' : ''}>${ICON.minus}ลดซ้าย</button>
+        <button class="btn btn-sm" data-act="trk" data-v="R-" ${stationTracks(p.type) <= 1 ? 'disabled' : ''}>${ICON.minus}ลดขวา</button>
+      </div>
+      <div class="segmented seg-full" role="radiogroup" aria-label="ความยาวชานชาลา">
+        <button role="radio" aria-checked="${!stationIsLong(p.type)}" data-act="stlen" data-v="0">ชานชาลาสั้น</button>
+        <button role="radio" aria-checked="${stationIsLong(p.type)}" data-act="stlen" data-v="1">ชานชาลายาว</button>
+      </div>
+      <p class="muted">ซ้ายและขวานับตามทิศหัวลูกศรในภาพ รางเดิมอยู่ที่เดิมเสมอ ระยะห่างรางตรงกับประแจมาตรฐาน ต่อด้วยประแจได้พอดี</p></div>` : ''}
     ${def.double ? `<div class="section"><h3>ทางข้ามระหว่างชานชาลา</h3>
       <div class="segmented seg-full" role="radiogroup" aria-label="ทางข้ามชานชาลา">
         <button role="radio" aria-checked="${p.cross !== 'bridge'}" data-act="cross" data-v="under">ทางลอดใต้ราง</button>
@@ -757,6 +1030,7 @@ function renderPieceInspector(p) {
       <dt>ปลายที่ต่อแล้ว</dt><dd>${linked} จาก ${usable}</dd>
     </dl>
     <div class="btn-row">
+      <button class="btn" data-act="move">${ICON.move}ย้าย</button>
       ${linked < usable ? `<button class="btn" data-act="extend">${ICON.link}ต่อรางจากชิ้นนี้</button>` : ''}
       <button class="btn btn-danger" data-act="delete">${ICON.trash}ลบชิ้นนี้</button>
     </div>`;
@@ -865,6 +1139,9 @@ insp.addEventListener('click', (e) => {
     case 'sw': p.state = +b.dataset.v; layout.version++; changed(); return;
     case 'viewCross': return viewCrossing(p);
     case 'cross': p.cross = b.dataset.v; for (const q of people.list) if (q.pid === p.id) q.pid = -1; layout.version++; changed(); return;
+    case 'move': startMove(p.id); return;
+    case 'trk': editTracks(p, b.dataset.v[0] === 'L' ? -1 : 1, b.dataset.v[1] === '+' ? 1 : -1); return;
+    case 'stlen': { const d = DEFS[p.type]; setStationType(p, stationKey(d.gaps, d.anchor, b.dataset.v === '1')); return; }
     case 'extend': {
       const free = p.conns.map((_, i) => i).filter(i => !p.links[i] && !DEFS[p.type].dead.includes(i));
       ui.sticky = { pid: p.id, c: free[0] };
@@ -970,8 +1247,12 @@ function renderCameraPanel() {
     <li class="stop" data-i="${i}">
       <span class="stop-num">${i + 1}</span>
       <button class="stop-name goto" data-cact="goto" title="ดูช็อตนี้">ช็อต ${i + 1}</button>
-      ${i ? `<span class="dwell"><input type="number" min="0.5" max="60" step="0.5" value="${s.dur}" data-cact="dur" aria-label="เวลาเลื่อนมาช็อตนี้ (วินาที)"><small>วิ</small></span>` : '<span class="muted">เริ่ม</span>'}
+      <span class="muted">${i ? '' : 'เริ่ม'}</span>
       <button class="btn btn-icon btn-sm btn-ghost" data-cact="rm" aria-label="ลบช็อต">${ICON.x}</button>
+      <div class="stop-meta">
+        ${i ? `<span class="dwell"><small>เลื่อนมา</small><input type="number" min="0.5" max="60" step="0.5" value="${s.dur}" data-cact="dur" aria-label="เวลาเลื่อนมาช็อตนี้ (วินาที)"><small>วิ</small></span>` : ''}
+        <span class="dwell"><small>หยุดนิ่ง</small><input type="number" min="0" max="60" step="0.5" value="${+s.hold || 0}" data-cact="hold" aria-label="หยุดนิ่งที่ช็อตนี้ก่อนไปช็อตถัดไป (วินาที)"><small>วิ</small></span>
+      </div>
     </li>`).join('') : '<li class="empty">ยังไม่มีช็อต ต้องมีอย่างน้อย 2 ช็อตจึงเล่นได้</li>';
   $('#camFollow').innerHTML = [`<button role="radio" aria-checked="${cam.followId == null}" data-f="">ไม่ติดตาม</button>`]
     .concat(sim.trains.map(t => `<button role="radio" aria-checked="${cam.followId === t.id}" data-f="${t.id}">${esc(t.name)}</button>`)).join('');
@@ -990,9 +1271,12 @@ $('#camList').addEventListener('click', (e) => {
   if (b.dataset.cact === 'rm') { cam.shots.splice(i, 1); if (cam.shots[0]) cam.shots[0].dur = 0; renderCameraPanel(); saveSoon(); }
 });
 $('#camList').addEventListener('change', (e) => {
-  if (e.target.dataset.cact !== 'dur') return;
+  const act = e.target.dataset.cact;
+  if (act !== 'dur' && act !== 'hold') return;
   const i = +e.target.closest('.stop').dataset.i;
-  cam.shots[i].dur = Math.max(0.5, Math.min(60, +e.target.value || 4)); e.target.value = cam.shots[i].dur; saveSoon();
+  if (act === 'dur') { cam.shots[i].dur = Math.max(0.5, Math.min(60, +e.target.value || 4)); e.target.value = cam.shots[i].dur; }
+  else { cam.shots[i].hold = Math.max(0, Math.min(60, +e.target.value || 0)); e.target.value = cam.shots[i].hold; }
+  saveSoon();
 });
 $('#camFollow').addEventListener('click', (e) => {
   const b = e.target.closest('button'); if (!b) return;
@@ -1202,4 +1486,4 @@ requestAnimationFrame(loop);
 window.addEventListener('beforeunload', saveNow);
 
 // expose for debugging / other agents: window.TrackLab
-window.TrackLab = { layout, sim, R, cam, ui, buildDemo, exportData, importData };
+window.TrackLab = { layout, sim, R, cam, ui, buildDemo, exportData, importData, select, setStationType };

@@ -5,3 +5,13 @@ models/source/
 
 # Blender backups
 *.blend1
+
+# Local tool / editor settings
+.claude/
+.vscode/
+.idea/
+
+# OS junk
+Thumbs.db
+desktop.ini
+.DS_Store

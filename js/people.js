@@ -24,11 +24,17 @@ export const people = {
 const rand = (a, b) => a + Math.random() * (b - a);
 
 // ---------- local paths ----------
+const entryOf = (info) => Math.max(0, info.entry);
+const noEntryPlat = (info) => !info.elevated && info.entry < 0;   // only island platforms: enter via the crossing
 function entryPath(info) {
-  const pA = info.plats[0];
+  const pA = info.plats[entryOf(info)];
   if (info.elevated) {
     const x0 = info.L - 0.4, xb = x0 + info.stairRun;
     return { spawn: { x: xb + 0.8, z: pA.zStair, y: -layoutY(info) }, pts: [{ x: xb, z: pA.zStair, y: -layoutY(info) }, { x: x0, z: pA.zStair, y: PLAT_H }] };
+  }
+  if (noEntryPlat(info)) {
+    // out of the station building, already at the crossing level (stairs inside the building)
+    return { spawn: { x: info.xu - 0.2 + rand(-0.2, 0.2), z: info.bz + 0.3, y: info.yX }, pts: [] };
   }
   // ground: door of the station building on the back edge of platform A
   return { spawn: { x: info.doorX + rand(-0.3, 0.3), z: pA.zBack - pA.side * 0.12, y: PLAT_H }, pts: [] };
@@ -37,6 +43,8 @@ const layoutY = (info) => info._y;   // base height of the station (set in getIn
 
 function crossPath(info, a, b) {
   const A = info.plats[a], B = info.plats[b];
+  // two halves of the same island platform: just walk across
+  if (A.island && B.island && Math.abs(A.zBack - B.zBack) < 0.01) return [];
   const x = info.xu, y = info.yX;
   // keep to one side of the stairs (each person a little different), queue in front of the top step
   const o = rand(-0.17, 0.17);
@@ -53,6 +61,13 @@ function crossPath(info, a, b) {
     { x: x - 0.2, z: zb, y }, { x: x + 0.15, z: zb, y },
     { x: x + 2.1, z: zb, y: PLAT_H, stair: 1 }, { x: x + 2.55, z: zb, y: PLAT_H, stair: 1 },
   ];
+}
+
+/** From the crossing level (at the building end) up the stairs of platform k. */
+function fromCrossing(info, k) {
+  const B = info.plats[k], x = info.xu, y = info.yX, zb = B.zStair + rand(-0.17, 0.17);
+  if (info.cross !== 'under') return [{ x: x - 0.2, z: zb, y }, { x: x + 0.15, z: zb, y }, { x: x + 2.1, z: zb, y: PLAT_H }];
+  return [{ x: x - 0.2, z: zb, y }, { x: x + 0.15, z: zb, y }, { x: x + 2.1, z: zb, y: PLAT_H, stair: 1 }, { x: x + 2.55, z: zb, y: PLAT_H, stair: 1 }];
 }
 
 // The stair wells are open holes in the platform: walking paths go around them along the track
@@ -102,8 +117,8 @@ function waitSpot(info, k) {
   for (let i = 0; i < 20; i++) {
     x = rand(0.7, info.L - 0.7);
     const inCross = info.cross !== 'none' && x > info.xu - 0.6 && x < info.xu + 2.5;
-    const inEndStair = info.elevated && k === 0 && x > info.L - 1.3;
-    const atDoor = !info.elevated && k === 0 && Math.abs(x - info.doorX) < 0.5;
+    const inEndStair = info.elevated && k === entryOf(info) && x > info.L - 1.3;
+    const atDoor = !info.elevated && k === info.entry && Math.abs(x - info.doorX) < 0.5;
     if (!inCross && !inEndStair && !atDoor) break;
   }
   return { x, z: P.zEdge + P.side * rand(0.28, 0.7), y: PLAT_H };
@@ -111,10 +126,12 @@ function waitSpot(info, k) {
 
 function exitPath(info, k) {
   const pts = [];
-  if (k !== 0) pts.push(...crossPath(info, k, 0));
   const e = entryPath(info);
+  if (noEntryPlat(info)) { pts.push(...fromCrossing(info, k).reverse(), e.spawn); return pts; }
+  const E = entryOf(info);
+  if (k !== E) pts.push(...crossPath(info, k, E));
   if (info.elevated) { pts.push(...e.pts.slice().reverse(), e.spawn); }
-  else pts.push({ x: info.doorX + rand(-0.3, 0.3), z: info.plats[0].zBack - info.plats[0].side * 0.1, y: PLAT_H });
+  else pts.push({ x: info.doorX + rand(-0.3, 0.3), z: info.plats[E].zBack - info.plats[E].side * 0.1, y: PLAT_H });
   return pts;
 }
 
@@ -132,7 +149,8 @@ function spawn(p, info) {
   const k = Math.floor(Math.random() * info.plats.length);
   const e = entryPath(info);
   const pts = [...e.pts];
-  if (k !== 0) pts.push(...crossPath(info, 0, k));
+  if (noEntryPlat(info)) pts.push(...fromCrossing(info, k));
+  else if (k !== entryOf(info)) pts.push(...crossPath(info, entryOf(info), k));
   pts.push(waitSpot(info, k));
   people.list.push({
     id: people.nextId++, pid: p.id, plat: k, pos: { ...e.spawn }, pts: routeAround(info, e.spawn, pts), state: 'toWait',

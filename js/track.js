@@ -41,8 +41,53 @@ export const DEFS = {
                paths: [{ g: line(4 * S), from: 0, to: 1 }, { g: line(4 * S, 0, TRACK_SPACING), from: 2, to: 3 }] },
   buffer:    { label: 'กันชนปลายราง',  dead: [1], paths: [{ g: line(1.2), from: 0, to: 1 }] },
 };
+
+// Multi-track stations (up to 6 tracks), tracks added or removed freely on the left or right.
+// A station's track layout is a string of gaps between neighbouring tracks, left to right:
+// '1' = TRACK_SPACING (no platform between), '2' = 2 * TRACK_SPACING (an island platform between).
+// Every gap is a multiple of TRACK_SPACING, so each track lines up with a ladder of standard switches.
+// `anchor` is the track that runs through the piece origin (connectors 0/1 sit on it); adding a
+// track on the left raises the anchor index, so the tracks already there never move.
+// Each track gets exactly one platform face: its island, or an outer side platform.
+export const MAX_TRACKS = 6;
+const STD_GAPS = ['', '1', '12', '121', '1212', '12121'];   // stationN types: anchor 0, the default pattern
+function makeStationDef(gaps, anchor, long) {
+  const zs = [0];
+  for (const g of gaps) zs.push(zs[zs.length - 1] + (+g) * TRACK_SPACING);
+  const n = zs.length, len = (long ? 4 : 2) * S;
+  return {
+    label: 'สถานี ' + (long ? 'ยาว ' : '') + n + ' ราง', isStation: true, double: n > 1, gaps, anchor, long,
+    paths: zs.map((z, i) => ({ g: line(len, 0, z - zs[anchor]), from: 2 * i, to: 2 * i + 1 })),
+  };
+}
+for (const [k, gaps] of STD_GAPS.entries()) {
+  if (k < 2) continue;                       // 1 and 2 tracks are the hand-written station / station2
+  for (const long of [false, true]) DEFS['station' + (k + 1) + (long ? '_l' : '')] = makeStationDef(gaps, 0, long);
+}
+for (const [t, gaps, long] of [['station', '', false], ['station_l', '', true], ['station2', '1', false], ['station2_l', '1', true]])
+  Object.assign(DEFS[t], { gaps, anchor: 0, long });
+
+/** Type name for a track layout; a standard name when there is one, otherwise created on demand. */
+export function stationKey(gaps, anchor, long) {
+  if (anchor === 0 && STD_GAPS[gaps.length] === gaps) return (gaps ? 'station' + (gaps.length + 1) : 'station') + (long ? '_l' : '');
+  const key = 'st_' + gaps + '_a' + anchor + (long ? '_l' : '');
+  ensureType(key);
+  return key;
+}
+/** Make sure a (possibly generated) piece type exists. Returns false if the name is unknown. */
+export function ensureType(type) {
+  if (DEFS[type]) return true;
+  const m = /^st_([12]{0,5})_a(\d)(_l)?$/.exec(type || '');
+  if (!m || +m[2] > m[1].length) return false;
+  DEFS[type] = finalizeDef(makeStationDef(m[1], +m[2], !!m[3]));
+  return true;
+}
+export function stationTracks(type) { return DEFS[type]?.isStation ? DEFS[type].paths.length : 0; }
+export function stationIsLong(type) { return !!DEFS[type]?.long; }
+
 export const PALETTE_ORDER = ['straight', 'short', 'long', 'curve_l', 'curve_r', 'gentle_l', 'gentle_r',
-  'switch_l', 'switch_r', 'ramp_up', 'ramp_down', 'station', 'station2', 'station_l', 'station2_l', 'buffer'];
+  'switch_l', 'switch_r', 'ramp_up', 'ramp_down', 'station', 'station2', 'station_l', 'station2_l',
+  'station3_l', 'station4_l', 'station6_l', 'buffer'];
 
 const smooth = (u) => u * u * (3 - 2 * u);
 const smoothD = (u) => 6 * u * (1 - u);
@@ -58,7 +103,7 @@ export function sampleLocal(g, s) {
 }
 
 // Local connectors of each definition: position + OUTWARD heading.
-for (const def of Object.values(DEFS)) {
+function finalizeDef(def) {
   def.conns = [];
   for (const p of def.paths) {
     const s0 = sampleLocal(p.g, 0), e = sampleLocal(p.g, p.g.L);
@@ -66,27 +111,48 @@ for (const def of Object.values(DEFS)) {
     def.conns[p.to] = { x: e.x, z: e.z, y: e.y, h: e.h };
   }
   def.dead = def.dead || [];
+  return def;
 }
+for (const def of Object.values(DEFS)) finalizeDef(def);
 
 // =========================================================
 // Station layout (local frame: x along track 0..L, z lateral, + = right).
 // Shared by the renderer (meshes) and people.js (walking paths) so they agree.
 // =========================================================
 export const PLAT_OFF = 1.32, PLAT_W = 1.5, PLAT_H = 0.48;
+const EDGE = PLAT_OFF - PLAT_W / 2;           // track centre to platform edge (0.57)
 export function stationInfo(p) {
   const def = DEFS[p.type];
   const L = def.paths[0].g.L;
   const double = !!def.double;
-  const D = double ? def.paths[1].g.oz : 0;
+  const zT = def.paths.map(pa => pa.g.oz || 0);
+  const n = zT.length;
+  const D = zT[n - 1] - zT[0], zMid = (zT[0] + zT[n - 1]) / 2;   // width and middle of the track bundle
   const elevated = p.y > 0.5;
-  const mk = (track, side, zc) => ({ track, side, zc, zEdge: zc - side * PLAT_W / 2, zStair: zc + side * 0.23, zBack: zc + side * PLAT_W / 2 });
-  const plats = [mk(0, -1, -PLAT_OFF)];
-  if (double) plats.push(mk(1, 1, D + PLAT_OFF));
+  // a platform face for one track: side = direction from the track to the platform, w = depth
+  const mk = (track, side, w, island = false) => {
+    const zEdge = zT[track] + side * EDGE, zc = zEdge + side * w / 2;
+    return { track, side, w, island, zc, zEdge, zStair: zc + side * Math.min(0.23, w / 2 - 0.52), zBack: zEdge + side * w };
+  };
+  const gaps = def.gaps || '';
+  const half = (i) => (zT[i + 1] - zT[i]) / 2 - EDGE;      // half an island between tracks i and i+1
+  const plats = [];
+  for (let i = 0; i < n; i++) {
+    if (i > 0 && gaps[i - 1] === '2') plats.push(mk(i, -1, half(i - 1), true));
+    else if (i < n - 1 && gaps[i] === '2') plats.push(mk(i, 1, half(i), true));
+    else if (i === n - 1 && n > 1) plats.push(mk(i, 1, PLAT_W));
+    else plats.push(mk(i, -1, PLAT_W));
+  }
+  // the entrance (station building / end stairs) is on an outer side platform; when every platform is
+  // an island, the building stands beside track 1 and people reach the platforms through the crossing
+  let entry = plats.findIndex(P => !P.island && P.side < 0);
+  if (entry < 0) entry = plats.findIndex(P => !P.island);
+  const bz = zT[0] - 2.35;                   // building centre when there is no outer platform
   const cross = double ? (p.cross === 'bridge' ? 'bridge' : 'under') : 'none';
   const xu = L * 0.24;                       // where the crossing is
   const yX = cross === 'bridge' ? PLAT_H + 2.3 : -1.1; // crossing floor, relative to track base
   const stairRun = elevated ? (p.y + PLAT_H) * 1.25 : 0; // end stairs from ground (elevated only)
-  return { L, D, double, elevated, plats, cross, xu, yX, stairRun, doorX: L / 2 };
+  return { L, D, zMid, zT, entry, bz, double, elevated, plats, cross, xu, yX, stairRun, doorX: L / 2 };
 }
 
 export function toWorld(piece, lp) {
@@ -289,7 +355,7 @@ export function loadPieces(list) {
   layout.pieces.clear();
   layout.nextId = 1;
   for (const d of list) {
-    if (!DEFS[d.type]) continue;
+    if (!ensureType(d.type)) continue;
     const p = makePiece(d.type, d.x, d.z, d.y, d.rot, { id: d.id, state: d.state || 0, name: d.name || '', cross: d.cross, paxRate: d.paxRate });
     layout.pieces.set(p.id, p);
   }

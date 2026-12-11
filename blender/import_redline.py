@@ -2,7 +2,7 @@
 # import_redline.py : turn a converted SketchUp train (GLB) into the two car
 # models the web app uses, keeping the model's own colours (real livery).
 #
-# 1. Convert red+line.skp -> models/source/red_line.glb (see HANDOFF.md, section "Red Line model")
+# 1. Convert red+line.skp -> models/source/red_line.glb (see docs/HANDOFF.md, section "Red Line model")
 # 2. Run:  powershell -File tools\blender_exec.ps1 -File blender\import_redline.py
 # 3. Run:  powershell -File tools\embed_models.ps1
 #
